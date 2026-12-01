@@ -44,7 +44,7 @@ def _make_message(guild_id: int, channel_id: int, user_id: int, content: str) ->
 
 
 @pytest.mark.asyncio
-async def test_same_user_across_guilds_does_not_share_honeypot_record(settings_database: Path) -> None:
+async def test_repeat_content_is_deleted_only_in_the_original_guild(settings_database: Path) -> None:
     """
     保護文件記載的 (guild_id, user_id) key 設計：違規內容追蹤字典必須以
     (guild_id, user_id) 為 key，而不能只用 user_id。若只用 user_id 為 key，
@@ -79,28 +79,6 @@ async def test_same_user_across_guilds_does_not_share_honeypot_record(settings_d
     await cog.on_message(message_a_normal)
 
     message_a_normal.delete.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_same_user_same_guild_repeat_content_is_detected(settings_database: Path) -> None:
-    """
-    驗證同一伺服器內，使用者於蜜罐頻道留下紀錄後，在一般頻道重複相同內容
-    確實會被判定為重複違規並刪除，作為上一則跨伺服器隔離測試的對照組。
-    """
-    cog = object.__new__(HoneypotMonitor)
-    cog.bot = SimpleNamespace(get_channel=lambda channel_id: None)
-    cog.user_messages = {}
-
-    guild_id, user_id, content = 100, 300, "secret"
-    await GuildSettings.set(guild_id, HONEYPOT_CHANNEL_ID, 900)
-
-    await cog.on_message(_make_message(guild_id, 900, user_id, content))
-    assert content in cog.user_messages[(guild_id, user_id)]
-
-    repeat_message = _make_message(guild_id, 901, user_id, content)
-    await cog.on_message(repeat_message)
-
-    repeat_message.delete.assert_awaited_once()
 
 
 @pytest.mark.asyncio

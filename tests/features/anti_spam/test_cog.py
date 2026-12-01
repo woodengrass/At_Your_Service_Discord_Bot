@@ -6,8 +6,14 @@ import discord
 import pytest
 
 from core.config import CONFIG
-from core.guild_setting_definitions import ANTI_SPAM_ALLOWED_CHANNEL_IDS, ANTI_SPAM_ENABLED, WHITELIST
+from core.guild_setting_definitions import (
+    ANTI_SPAM_ALLOWED_CHANNEL_IDS,
+    ANTI_SPAM_ENABLED,
+    ANTI_SPAM_SAME_CHANNEL,
+    WHITELIST,
+)
 from core.guild_settings import GuildSettings
+from core.i18n import i18n
 from features.anti_spam import cog as anti_spam_cog
 from features.anti_spam.cog import AntiSpam
 from features.anti_spam.panel import AntiSpamToggleView
@@ -26,69 +32,58 @@ def _make_message(channel_id: int) -> SimpleNamespace:
     return SimpleNamespace(
         content="repeat",
         author=SimpleNamespace(id=200, bot=False),
-        guild=SimpleNamespace(id=100),
+        guild=SimpleNamespace(id=100, name="Guild", me=SimpleNamespace(
+            guild_permissions=SimpleNamespace(moderate_members=False),
+        )),
         channel=SimpleNamespace(id=channel_id),
+        delete=AsyncMock(),
     )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize(("multi", "single"), [(False, True), (True, False)])
 async def test_unset_subswitches_display_the_enforced_global_default(
-    monkeypatch: pytest.MonkeyPatch, enabled: bool,
+    settings_database: Path, monkeypatch: pytest.MonkeyPatch, multi: bool, single: bool,
 ) -> None:
     monkeypatch.setitem(CONFIG, "anti_spam", {
-        "enable_multi_channel": enabled,
-        "enable_same_channel": enabled,
+        "enable_multi_channel": multi,
+        "enable_same_channel": single,
     })
-    cog = object.__new__(AntiSpam)
-    cog.message_history = {}
-    message = _make_repeat_message(34567, 300, 200)
+    await GuildSettings.set(100, ANTI_SPAM_ENABLED, True)
+    view = AntiSpamToggleView(100, on_back=AsyncMock())
+    buttons = {button.custom_id: button for button in view.children}
+    for name, label_key, enabled, channel_ids in (
+        ("multi", "ui.spam_multi", multi, range(300, 300 + anti_spam_cog.SPAM_CHANNEL_THRESHOLD)),
+        ("single", "ui.spam_single", single, [300] * anti_spam_cog.SPAM_SAME_CHANNEL_THRESHOLD),
+    ):
+        cog = object.__new__(AntiSpam)
+        cog.message_history = {}
+        messages = [_make_message(channel_id) for channel_id in channel_ids]
+        for message in messages:
+            await cog.on_message(message)
 
-    await cog.on_message(message)
-    listener_enabled = bool(cog.message_history)
-    assert listener_enabled is enabled
-
-    view = AntiSpamToggleView(message.guild.id, on_back=AsyncMock())
-    displayed = {
-        button.custom_id: (button.label, button.style)
-        for button in view.children if button.custom_id in {"multi", "single"}
-    }
-    expected_style = discord.ButtonStyle.success if listener_enabled else discord.ButtonStyle.danger
-    assert {name: style for name, (_, style) in displayed.items()} == {
-        "multi": expected_style,
-        "single": expected_style,
-    }, displayed
+        assert [message.delete.await_count for message in messages] == [int(enabled)] * len(messages)
+        state = i18n.get_text("ui.state_on" if enabled else "ui.state_off", 100)
+        assert buttons[name].label == f"{i18n.get_text(label_key, 100)}: {state}"
+        assert buttons[name].style == (discord.ButtonStyle.success if enabled else discord.ButtonStyle.danger)
 
 
 @pytest.mark.asyncio
-async def test_allowed_channel_is_not_recorded(settings_database: Path) -> None:
-    """
-    允許頻道中的訊息不應進入防洗版歷史紀錄。
-    """
+async def test_only_non_allowed_channels_contribute_to_spam_detection(settings_database: Path) -> None:
     await GuildSettings.set(100, ANTI_SPAM_ENABLED, True)
+    await GuildSettings.set(100, ANTI_SPAM_SAME_CHANNEL, True)
     await GuildSettings.set(100, ANTI_SPAM_ALLOWED_CHANNEL_IDS, (300,))
     cog = object.__new__(AntiSpam)
     cog.message_history = {}
 
-    await cog.on_message(_make_message(300))
+    allowed = [_make_message(300) for _ in range(anti_spam_cog.SPAM_SAME_CHANNEL_THRESHOLD)]
+    ordinary = [_make_message(301) for _ in range(anti_spam_cog.SPAM_SAME_CHANNEL_THRESHOLD)]
+    for allowed_message, ordinary_message in zip(allowed, ordinary, strict=True):
+        await cog.on_message(allowed_message)
+        await cog.on_message(ordinary_message)
 
-    assert cog.message_history == {}
-
-
-@pytest.mark.asyncio
-async def test_non_allowed_channel_is_recorded(settings_database: Path) -> None:
-    """
-    非允許頻道仍應依原本流程被防洗版歷史紀錄追蹤。
-    """
-    await GuildSettings.set(100, ANTI_SPAM_ENABLED, True)
-    await GuildSettings.set(100, ANTI_SPAM_ALLOWED_CHANNEL_IDS, (300,))
-    cog = object.__new__(AntiSpam)
-    cog.message_history = {}
-
-    await cog.on_message(_make_message(301))
-
-    assert (100, 200) in cog.message_history
-    assert len(cog.message_history[(100, 200)]) == 1
+    assert all(message.delete.await_count == 0 for message in allowed)
+    assert all(message.delete.await_count == 1 for message in ordinary)
 
 
 @pytest.mark.asyncio

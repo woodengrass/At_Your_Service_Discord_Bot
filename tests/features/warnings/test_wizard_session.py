@@ -4,7 +4,34 @@ from unittest.mock import AsyncMock
 import discord
 import pytest
 
+from core.ui_constants import PANEL_TIMEOUT_SECONDS
 from features.warnings.wizard_state import WarningDraftStore, WarningWizardSession, create_warning_session_key
+
+
+def test_drafts_are_isolated_by_owner_and_session() -> None:
+    draft_store = WarningDraftStore()
+    first_key = create_warning_session_key(100, 200)
+    keys = [
+        first_key,
+        create_warning_session_key(100, 200),
+        (101, 200, first_key[2]),
+        (100, 201, first_key[2]),
+    ]
+    for channel_id, key in enumerate(keys, 300):
+        draft_store.create(key, {"channel_id": channel_id})
+    assert [draft_store.get(key)["channel_id"] for key in keys] == [300, 301, 302, 303]
+
+
+def test_draft_is_evicted_at_its_deadline() -> None:
+    current_time = [0.0]
+    draft_store = WarningDraftStore(clock=lambda: current_time[0])
+    session_key = create_warning_session_key(100, 200)
+    draft = draft_store.create(session_key)
+    current_time[0] = PANEL_TIMEOUT_SECONDS - 0.001
+    assert draft_store.get(session_key) is draft
+    current_time[0] = PANEL_TIMEOUT_SECONDS
+    assert draft_store.get(session_key) is None
+    assert session_key not in draft_store._drafts
 
 
 @pytest.mark.asyncio

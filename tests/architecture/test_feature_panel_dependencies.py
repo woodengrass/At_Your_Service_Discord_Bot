@@ -142,3 +142,30 @@ def test_protection_features_use_the_shared_exemption_check() -> None:
                         "Use GuildSettings.is_protection_exempt(guild_id, user_id)."
                     )
     assert not violations, "\n".join(violations)
+
+
+def test_attachment_consumers_use_the_bounded_downloader() -> None:
+    violations = []
+    for feature in ("link_checker", "voice_transcribe"):
+        for path in (FEATURES / feature).rglob("*.py"):
+            tree = _parse(path)
+            bypasses = [line for name, line in _imports(tree, path) if name == "tempfile"]
+            bypasses.extend(
+                node.lineno
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Attribute)
+                and (
+                    node.attr in {"iter_chunked", "iter_any", "iter_chunks"}
+                    or (
+                        node.attr in {"url", "proxy_url", "read", "save", "to_file"}
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id.endswith("attachment")
+                    )
+                )
+            )
+            for line in bypasses:
+                violations.append(
+                    f"{path.relative_to(PROJECT_ROOT)}:{line}: "
+                    "Use core.attachment_download.download_attachment and attachment_file."
+                )
+    assert not violations, "\n".join(violations)

@@ -3,7 +3,6 @@ import datetime
 import logging
 import os
 import re
-import tempfile
 import time
 import warnings
 from urllib.parse import urljoin, urlparse
@@ -15,6 +14,7 @@ from discord.ext import commands, tasks
 from PIL import Image
 from pyzbar.pyzbar import decode as decode_qr_codes
 
+from core.attachment_download import AttachmentTooLargeError, attachment_file, download_attachment
 from core.audit_log_repository import add_log_entry
 from core.config import CONFIG
 from core.guild_setting_definitions import (
@@ -35,7 +35,6 @@ REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
 IMAGE_FILE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 SCAM_IMAGE_HAMMING_THRESHOLD = 8  # 感知雜湊漢明距離門檻，數值越小代表要求越接近原圖
-IMAGE_DOWNLOAD_CHUNK_SIZE_BYTES = 64 * 1024
 
 link_checker_config = CONFIG.get("link_checker", {})
 IMAGE_SCAM_TIMEOUT_HOURS = link_checker_config.get("image_scam_timeout_hours", 240)
@@ -46,7 +45,7 @@ IMAGE_MAX_PIXELS = link_checker_config.get("image_max_pixels", 40_000_000)
 Image.MAX_IMAGE_PIXELS = IMAGE_MAX_PIXELS
 
 
-class ImageFileTooLargeError(ValueError):
+class ImageFileTooLargeError(AttachmentTooLargeError):
     """圖片附件超過設定大小限制。"""
 
 
@@ -277,32 +276,12 @@ class LinkChecker(commands.Cog):
         return attachment.filename.lower().endswith(IMAGE_FILE_EXTENSIONS)
 
     async def _download_image_attachment(self, attachment: discord.Attachment, temp_filename: str) -> None:
-        """
-        以固定大小區塊將圖片附件串流寫入暫存檔，並在下載途中再次檢查總大小。
-
-        Args:
-            attachment: 要下載的 Discord 圖片附件
-            temp_filename: 暫存檔完整路徑
-
-        Raises:
-            ImageFileTooLargeError: 附件大小超過設定上限
-            RuntimeError: HTTP session 尚未初始化或下載回應失敗
-        """
-        if attachment.size > self.max_image_bytes:
-            raise ImageFileTooLargeError
-        if self.session is None:
-            raise RuntimeError("HTTP session 尚未初始化")
-
-        downloaded_bytes = 0
-        async with self.session.get(attachment.url) as response:
-            if response.status != 200:
-                raise RuntimeError(f"下載圖片附件失敗，狀態碼：{response.status}")
-            with open(temp_filename, "wb") as temp_file:
-                async for chunk in response.content.iter_chunked(IMAGE_DOWNLOAD_CHUNK_SIZE_BYTES):
-                    downloaded_bytes += len(chunk)
-                    if downloaded_bytes > self.max_image_bytes:
-                        raise ImageFileTooLargeError
-                    temp_file.write(chunk)
+        await download_attachment(
+            self.session, attachment, temp_filename,
+            max_bytes=self.max_image_bytes,
+            too_large=ImageFileTooLargeError,
+            failure_message="下載圖片附件失敗，狀態碼：{status}",
+        )
 
     def _process_image(
         self, image_filename: str, check_qr: bool, scam_hashes: ScamHashes
@@ -388,29 +367,19 @@ class LinkChecker(commands.Cog):
             for attachment in message.attachments:
                 if not self._is_image_attachment(attachment):
                     continue
-                temp_filename = None
                 try:
-                    suffix = os.path.splitext(attachment.filename)[1]
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-                        temp_filename = temp_file.name
-                    await self._download_image_attachment(attachment, temp_filename)
-                    scam_hashes = await link_checker_data.get_scam_hashes() if check_hash else ()
-                    qr_urls, matched_label = await asyncio.to_thread(
-                        self._process_image, temp_filename, check_qr, scam_hashes
-                    )
-                    urls.extend(qr_urls)
-                    if matched_label and image_scam_label is None:
-                        image_scam_label = matched_label
+                    async with attachment_file(attachment, self._download_image_attachment) as temp_filename:
+                        scam_hashes = await link_checker_data.get_scam_hashes() if check_hash else ()
+                        qr_urls, matched_label = await asyncio.to_thread(
+                            self._process_image, temp_filename, check_qr, scam_hashes
+                        )
+                        urls.extend(qr_urls)
+                        if matched_label and image_scam_label is None:
+                            image_scam_label = matched_label
                 except ImageFileTooLargeError:
                     logger.warning("略過超過大小上限的圖片附件：%s", attachment.filename)
                 except Exception as error:
                     logger.error(f"下載或處理附件圖片失敗：{error}", exc_info=True)
-                finally:
-                    if temp_filename and os.path.exists(temp_filename):
-                        try:
-                            os.remove(temp_filename)
-                        except Exception as error:
-                            logger.error(f"刪除圖片暫存檔案失敗：{error}", exc_info=True)
 
         if not urls and not image_scam_label:
             return

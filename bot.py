@@ -10,9 +10,9 @@ from core.database import close_db, init_db
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.logging import configure_logging
-from features.custom_panels.repository import CustomPanelStore
-from features.tickets.repository import TicketStore
-from features.warnings.repository import WarningStore
+from features.custom_panels.service import CustomPanelStore
+from features.tickets.service import TicketStore
+from features.warnings.service import WarningStore
 
 EXTENSIONS = [
     "features.honeypot.cog",
@@ -38,9 +38,6 @@ EXTENSIONS = [
 ]
 configure_logging()
 logger = logging.getLogger(__name__)
-
-load_dotenv(dotenv_path="token.env")
-DISCORD_TOKEN = os.getenv("DISCORD_BOT_TOKEN")
 
 intents = discord.Intents.all()
 
@@ -96,7 +93,8 @@ async def main() -> None:
     """
     啟動機器人。
     """
-    await bot.start(DISCORD_TOKEN)
+    load_dotenv(dotenv_path="token.env")
+    await bot.start(os.getenv("DISCORD_BOT_TOKEN"))
 
 
 if __name__ == "__main__":

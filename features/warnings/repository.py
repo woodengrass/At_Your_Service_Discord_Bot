@@ -1,6 +1,6 @@
 ﻿import json
 
-from core.database import get_db
+from core.database import database_operation
 
 
 def _row_to_warning(guild_id: int, channel_id: int | None, role_id: int | None,
@@ -36,13 +36,15 @@ async def get_all_data() -> dict[str, dict]:
     Returns:
         dict，鍵為提醒 ID，值為提醒設定 dict
     """
-    db = get_db()
     all_data: dict[str, dict] = {}
-    async with db.execute(
-        "SELECT warning_id, guild_id, channel_id, role_id, active, schedule_json, content_json FROM warnings"
-    ) as cursor:
-        async for warning_id, guild_id, channel_id, role_id, active, schedule_json, content_json in cursor:
-            all_data[warning_id] = _row_to_warning(guild_id, channel_id, role_id, active, schedule_json, content_json)
+    async with database_operation() as db:
+        async with db.execute(
+            "SELECT warning_id, guild_id, channel_id, role_id, active, schedule_json, content_json FROM warnings"
+        ) as cursor:
+            async for warning_id, guild_id, channel_id, role_id, active, schedule_json, content_json in cursor:
+                all_data[warning_id] = _row_to_warning(
+                    guild_id, channel_id, role_id, active, schedule_json, content_json
+                )
     return all_data
 
 
@@ -54,27 +56,26 @@ async def set_warning(warning_id: str, warning: dict) -> None:
         warning_id: 提醒 ID
         warning: 提醒設定，需包含 guild_id、schedule、content，可包含 channel_id、role_id、active
     """
-    db = get_db()
-    await db.execute(
-        """
-        INSERT INTO warnings (warning_id, guild_id, channel_id, role_id, active, schedule_json, content_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (warning_id) DO UPDATE SET
-            guild_id = excluded.guild_id,
-            channel_id = excluded.channel_id,
-            role_id = excluded.role_id,
-            active = excluded.active,
-            schedule_json = excluded.schedule_json,
-            content_json = excluded.content_json
-        """,
-        (
-            warning_id, warning["guild_id"], warning.get("channel_id"), warning.get("role_id"),
-            int(warning.get("active", True)),
-            json.dumps(warning.get("schedule", {}), ensure_ascii=False),
-            json.dumps(warning.get("content", {}), ensure_ascii=False),
+    async with database_operation(write=True) as db:
+        await db.execute(
+            """
+            INSERT INTO warnings (warning_id, guild_id, channel_id, role_id, active, schedule_json, content_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (warning_id) DO UPDATE SET
+                guild_id = excluded.guild_id,
+                channel_id = excluded.channel_id,
+                role_id = excluded.role_id,
+                active = excluded.active,
+                schedule_json = excluded.schedule_json,
+                content_json = excluded.content_json
+            """,
+            (
+                warning_id, warning["guild_id"], warning.get("channel_id"), warning.get("role_id"),
+                int(warning.get("active", True)),
+                json.dumps(warning.get("schedule", {}), ensure_ascii=False),
+                json.dumps(warning.get("content", {}), ensure_ascii=False),
+            )
         )
-    )
-    await db.commit()
 
 
 async def remove_warning(warning_id: str) -> bool:
@@ -87,9 +88,8 @@ async def remove_warning(warning_id: str) -> bool:
     Returns:
         True 表示成功移除
     """
-    db = get_db()
-    cursor = await db.execute("DELETE FROM warnings WHERE warning_id = ?", (warning_id,))
-    await db.commit()
+    async with database_operation(write=True) as db:
+        cursor = await db.execute("DELETE FROM warnings WHERE warning_id = ?", (warning_id,))
     return cursor.rowcount > 0
 
 
@@ -103,48 +103,14 @@ async def toggle_warning(warning_id: str) -> bool | None:
     Returns:
         切換後的啟用狀態；找不到提醒時回傳 None
     """
-    db = get_db()
-    async with db.execute("SELECT active FROM warnings WHERE warning_id = ?", (warning_id,)) as cursor:
-        row = await cursor.fetchone()
-    if row is None:
-        return None
+    async with database_operation(write=True) as db:
+        async with db.execute("SELECT active FROM warnings WHERE warning_id = ?", (warning_id,)) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
 
-    new_active = not bool(row[0])
-    await db.execute(
-        "UPDATE warnings SET active = ? WHERE warning_id = ?", (int(new_active), warning_id)
-    )
-    await db.commit()
+        new_active = not bool(row[0])
+        await db.execute(
+            "UPDATE warnings SET active = ? WHERE warning_id = ?", (int(new_active), warning_id)
+        )
     return new_active
-
-
-class WarningRepositoryCache:
-    """維護定時提醒的記憶體讀取快取。"""
-
-    def __init__(self) -> None:
-        self.data: dict[str, dict] = {}
-
-    async def load_cache(self) -> None:
-        """從資料庫重新載入全部定時提醒。"""
-        self.data = await get_all_data()
-
-    async def set_warning(self, warning_id: str, warning: dict) -> None:
-        """新增或更新提醒並同步快取。"""
-        await set_warning(warning_id, warning)
-        self.data[warning_id] = warning
-
-    async def remove_warning(self, warning_id: str) -> bool:
-        """移除提醒並同步快取。"""
-        removed = await remove_warning(warning_id)
-        self.data.pop(warning_id, None)
-        return removed
-
-    async def toggle_warning(self, warning_id: str) -> bool | None:
-        """切換提醒啟用狀態並同步快取。"""
-        new_active = await toggle_warning(warning_id)
-        if new_active is not None and warning_id in self.data:
-            self.data[warning_id]["active"] = new_active
-        return new_active
-
-
-WarningStore = WarningRepositoryCache()
-

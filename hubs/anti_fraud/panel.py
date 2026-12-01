@@ -1,5 +1,6 @@
 ﻿import discord
 
+from core.guild_setting_definitions import WHITELIST
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
@@ -28,7 +29,7 @@ class _WhitelistUtils:
         Returns:
             顯示白名單成員（或空白名單提示）的 Embed
         """
-        whitelist = GuildSettings.get_whitelist(guild_id)
+        whitelist = GuildSettings.get(guild_id, WHITELIST)
         if not whitelist:
             return discord.Embed(description=i18n.get_text("messages.whitelist_empty", guild_id),
                                  color=discord.Color.orange())
@@ -51,25 +52,19 @@ class _WhitelistUtils:
         Returns:
             list of SelectOption，最多 25 筆
         """
-        whitelist_ids = GuildSettings.get_whitelist(guild_id)
-        if not whitelist_ids:
-            return []
+        whitelist_ids = GuildSettings.get(guild_id, WHITELIST)
         options = []
-        for user_id_str in whitelist_ids:
-            try:
-                user_id = int(user_id_str)
-                member = guild.get_member(user_id)
-                label = member.display_name if member else i18n.get_text(
-                    "messages.label_user_left", guild_id, user_id=user_id
-                )
-                options.append(
-                    discord.SelectOption(
-                        label=label[:100],
-                        value=str(user_id),
-                        description=i18n.get_text("labels.identifier", guild_id, identifier=user_id),
-                    ))
-            except ValueError:
-                continue
+        for user_id in whitelist_ids:
+            member = guild.get_member(user_id)
+            label = member.display_name if member else i18n.get_text(
+                "messages.label_user_left", guild_id, user_id=user_id
+            )
+            options.append(
+                discord.SelectOption(
+                    label=label[:100],
+                    value=str(user_id),
+                    description=i18n.get_text("labels.identifier", guild_id, identifier=user_id),
+                ))
         return options[:25]
 
 
@@ -273,7 +268,6 @@ class AntiFraudView(discord.ui.View):
     def __init__(self, guild_id: int) -> None:
         super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
         self.add_item(AntiFraudSelect(guild_id))
-
 
 
 

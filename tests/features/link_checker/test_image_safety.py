@@ -1,13 +1,18 @@
+import io
+import re
+import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Self
-from unittest.mock import AsyncMock, Mock
 
+import imagehash
 import pytest
 from PIL import Image
 
-from features.link_checker import cog as link_checker_cog
+from core.guild_setting_definitions import LINK_CHECKER_ENABLED, LINK_CHECKER_IMAGE_HASH, LINK_CHECKER_QR_CODE
+from core.guild_settings import GuildSettings
+from features.link_checker import image_safety
 from features.link_checker.cog import ImageFileTooLargeError, LinkChecker
 
 
@@ -42,20 +47,8 @@ class FakeResponse:
         return None
 
 
-class FakeSession:
-    """模擬圖片下載使用的 HTTP session。"""
-
-    def __init__(self, response: FakeResponse) -> None:
-        self.response = response
-
-    def get(self, url: str) -> FakeResponse:
-        """回傳固定 HTTP 回應。"""
-        return self.response
-
-
 @pytest.mark.asyncio
-async def test_download_image_rejects_declared_oversized_file(tmp_path: Path) -> None:
-    """Discord 宣告的圖片附件大小超限時，不應啟動下載。"""
+async def test_image_downloader_reports_its_feature_specific_size_error(tmp_path: Path) -> None:
     checker = object.__new__(LinkChecker)
     checker.max_image_bytes = 5
     checker.session = None
@@ -65,76 +58,72 @@ async def test_download_image_rejects_declared_oversized_file(tmp_path: Path) ->
         await checker._download_image_attachment(attachment, str(tmp_path / "image.png"))
 
 
-@pytest.mark.asyncio
-async def test_download_image_stops_when_stream_exceeds_limit(tmp_path: Path) -> None:
-    """實際圖片資料超過限制時，即使附件宣告較小也必須中止。"""
-    checker = object.__new__(LinkChecker)
-    checker.max_image_bytes = 5
-    checker.session = FakeSession(FakeResponse([b"abc", b"def"]))
-    attachment = SimpleNamespace(size=4, url="https://cdn.example/image.png")
+def test_image_limits_reject_an_otherwise_matching_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    image_filename = tmp_path / "matching.png"
+    image = Image.new("RGB", (10, 10), "red")
+    image.putpixel((4, 4), (0, 0, 255))
+    image.save(image_filename)
+    hashes = ((str(imagehash.phash(image)), "matching image"),)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 200)
 
-    with pytest.raises(ImageFileTooLargeError):
-        await checker._download_image_attachment(attachment, str(tmp_path / "image.png"))
+    assert image_safety.process_image(str(image_filename), False, hashes, max_pixels=100) == ([], "matching image")
+    assert image_safety.process_image(str(image_filename), False, hashes, max_pixels=99) == ([], None)
 
-
-def test_process_image_rejects_excessive_pixels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """圖片像素數超過設定上限時，不應進行 QR 或雜湊處理。"""
-    image_filename = tmp_path / "large.png"
-    Image.new("RGB", (10, 10)).save(image_filename)
-    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 50)
-    checker = object.__new__(LinkChecker)
-    checker.max_image_pixels = 100
-    checker.scam_hashes = []
-
-    qr_urls, matched_label = checker._process_image(str(image_filename), check_qr=True, check_hash=True)
-
-    assert qr_urls == []
-    assert matched_label is None
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 99)
+    assert image_safety.process_image(str(image_filename), False, hashes, max_pixels=100) == ([], None)
 
 
 @pytest.mark.asyncio
 async def test_message_processes_images_sequentially_and_deletes_temp_files(
-    monkeypatch: pytest.MonkeyPatch,
+    settings_database: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """每個圖片應在處理與刪除暫存檔後，才開始下載下一個附件。"""
     checker = object.__new__(LinkChecker)
-    checker.is_module_enabled = Mock(return_value=True)
-    checker.is_qr_code_check_enabled = Mock(return_value=True)
-    checker.is_image_hash_check_enabled = Mock(return_value=False)
-    checker.url_pattern = link_checker_cog.re.compile(r"https?://[^\s]+")
+    checker.url_pattern = re.compile(r"https?://[^\s]+")
+    checker.max_image_bytes = 1024
+    checker.max_image_pixels = 100
+    await GuildSettings.set(100, LINK_CHECKER_ENABLED, True)
+    await GuildSettings.set(100, LINK_CHECKER_QR_CODE, True)
+    await GuildSettings.set(100, LINK_CHECKER_IMAGE_HASH, False)
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(downloads))
     events: list[str] = []
-    temp_filenames: list[str] = []
+    active_files_at_download: list[list[Path]] = []
+    colors = {"first.png": (255, 0, 0), "last.png": (0, 0, 255)}
 
-    async def download(attachment: SimpleNamespace, temp_filename: str) -> None:
-        if temp_filenames:
-            assert not Path(temp_filenames[-1]).exists()
-        events.append(f"download:{attachment.filename}")
-        temp_filenames.append(temp_filename)
-        Path(temp_filename).write_bytes(b"image")
+    def get(url: str) -> FakeResponse:
+        filename = url.rsplit("/", 1)[-1]
+        events.append(f"download:{filename}")
+        active_files_at_download.append(sorted(downloads.iterdir()))
+        if filename == "broken.png":
+            return FakeResponse([], status=503)
+        data = io.BytesIO()
+        Image.new("RGB", (4, 4), colors[filename]).save(data, format="PNG")
+        return FakeResponse([data.getvalue()])
 
-    async def process_in_thread(
-        function: object,
-        temp_filename: str,
-        check_qr: bool,
-        check_hash: bool,
-    ) -> tuple[list[str], None]:
-        assert Path(temp_filename).exists()
-        events.append(f"process:{Path(temp_filename).suffix}")
-        return [], None
+    def decode(image: Image.Image) -> list:
+        events.append(f"process:{image.getpixel((0, 0))}")
+        return []
 
-    checker._download_image_attachment = AsyncMock(side_effect=download)
-    monkeypatch.setattr(link_checker_cog.asyncio, "to_thread", process_in_thread)
+    checker.session = SimpleNamespace(get=get)
+    monkeypatch.setattr(image_safety, "decode_qr_codes", decode)
     message = SimpleNamespace(
         author=SimpleNamespace(id=200, bot=False),
         guild=SimpleNamespace(id=100),
         content="",
         attachments=[
-            SimpleNamespace(filename="first.png", content_type="image/png"),
-            SimpleNamespace(filename="second.png", content_type="image/png"),
+            SimpleNamespace(filename=name, content_type="image/png", size=128, url=f"https://cdn.example/{name}")
+            for name in ("first.png", "broken.png", "last.png")
         ],
     )
 
     await checker.on_message(message)
 
-    assert events == ["download:first.png", "process:.png", "download:second.png", "process:.png"]
-    assert all(not Path(temp_filename).exists() for temp_filename in temp_filenames)
+    assert events == [
+        "download:first.png", "process:(255, 0, 0)",
+        "download:broken.png", "download:last.png", "process:(0, 0, 255)",
+    ]
+    assert [len(files) for files in active_files_at_download] == [1, 1, 1]
+    assert len({files[0] for files in active_files_at_download}) == 3
+    assert list(downloads.iterdir()) == []

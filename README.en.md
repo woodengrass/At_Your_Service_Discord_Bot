@@ -61,7 +61,7 @@ To summarize a conversation, reply to its starting message and mention the bot. 
 
 ## Requirements
 
-- Python 3.11. The development environment uses Python 3.11.9.
+- Python 3.11.
 - A Discord bot token.
 - A Groq API key for AI features.
 - A Google Safe Browsing API key for malicious-link checks.
@@ -140,7 +140,8 @@ GOOGLE_SAFE_BROWSING_KEY=your_google_safe_browsing_key
 | `DISCORD_BOT_TOKEN` | Yes | Starts the Discord bot |
 | `GROQ_API_KEY` | No | Chat summaries and speech-to-text |
 | `GOOGLE_SAFE_BROWSING_KEY` | No | Malicious URL checks |
-| `BACKUP_RCLONE_REMOTE` | No | rclone remote name for offsite database backup sync to Google Drive, see Database Backups |
+| `BOT_DB_PATH` | No | Bot database path; defaults to `data/bot.db`. Relative paths are resolved from the project root |
+| `BACKUP_RCLONE_REMOTE` | No | Set in the backup process environment to enable offsite sync, see Database Backups |
 
 `token.env` is excluded by `.gitignore` and must not be committed.
 
@@ -202,11 +203,11 @@ Supported locales are `zh-TW`, `zh-CN`, and `en-US`. Translations are stored in 
 
 ## Data and Logs
 
-All persistent data lives in the SQLite database `data/bot.db` (WAL mode), including text triggers, link-checker keywords, audit logs, verification records, tickets and panels, custom panels, scheduled reminders, and guild settings. Some features (tickets, custom panels, reminders, guild settings) additionally keep an in-memory cache for fast reads; writes update both the database and the cache.
+All persistent data lives in SQLite (WAL mode) at `BOT_DB_PATH`, which defaults to `data/bot.db`. This includes text triggers, link-checker keywords, audit logs, verification records, tickets and panels, custom panels, scheduled reminders, and guild settings. Some features (tickets, custom panels, reminders, guild settings) additionally keep an in-memory cache for fast reads; writes update both the database and the cache.
 
 | Path | Contents |
 | --- | --- |
-| `data/bot.db` | Primary database (SQLite); all persistent bot data |
+| `data/bot.db` | Default path for the bot's SQLite database |
 | `logs/bot.log` | Errors and important events |
 
 Logs rotate at 5 MB and retain up to five backups. Log files are ignored by Git. They may contain server, channel, and user IDs, so review them before sharing.
@@ -215,7 +216,7 @@ SQLite runtime files and legacy JSON data files are ignored by Git and must not 
 
 ## Database Backups
 
-`scripts/backup_databases.py` provides a scheduled daily backup script with optional offsite sync to Google Drive.
+`scripts/backup_databases.py` backs up the default database at `data/bot.db`, with optional offsite sync to Google Drive. It does not read `BOT_DB_PATH`.
 
 ### How it works
 
@@ -250,23 +251,23 @@ Local backups alone don't protect against the disk itself failing - offsite sync
 1. Install [rclone](https://rclone.org/downloads/).
 2. Run `rclone config` and choose, in order: `n` (new remote) -> a name of your choice (e.g. `gdrive`) -> storage type `Google Drive` -> keep defaults for the remaining prompts -> answer `y` to "Use auto config?", which opens a browser to sign in and authorize your Google account.
 3. Run `rclone lsd gdrive:` to confirm it can list folders in your Drive - that confirms authorization worked.
-4. Add to `token.env`:
+4. Set the following variable in the environment of the shell or scheduler that runs the backup script. The script does not load `token.env`.
 
    ```dotenv
    BACKUP_RCLONE_REMOTE=gdrive:honeypot-bot-backups
    ```
 
-5. From then on, every run of `backup_databases.py` automatically `rclone copy`s the entire `backups/` folder there after the local backup succeeds. **Deliberately `copy`, not `sync`**: `sync` would delete remote files that local rotation already removed, meaning the offsite copy would inherit the 7-day local retention instead of being an independent safety net. `copy` only uploads incrementally and never deletes existing remote files - how long the offsite copies are kept is up to you to manage in Drive.
+5. After attempting the local backup and rotation, the script runs `rclone copy` on the entire `backups/` folder. `copy` preserves remote files removed by local rotation, so you can manage offsite retention independently in Drive.
 6. If you run this on multiple machines (e.g. local development plus a production host), run `rclone config` separately on each machine, or securely copy over the configured `rclone.conf` file.
 
-If `BACKUP_RCLONE_REMOTE` is unset, or the `rclone` binary isn't found, the script only performs the local backup and this is not treated as a failure.
+If `BACKUP_RCLONE_REMOTE` is unset, the script skips offsite sync. If a remote is set and `rclone` is missing or the copy fails, the script keeps the local backup and exits with status 1.
 
 ### Restore drill
 
 An unverified backup is not a backup. Periodically rehearse a real restore:
 
 1. Stop the bot.
-2. Overwrite `data/bot.db` with the backup you want to restore, and delete any leftover `data/bot.db-wal` / `data/bot.db-shm` files.
+2. Replace the bot's database at `BOT_DB_PATH` (default `data/bot.db`) with the backup and delete any leftover `-wal` and `-shm` files for that database.
 3. Restart the bot and confirm the data is intact.
 
 ## Project Structure

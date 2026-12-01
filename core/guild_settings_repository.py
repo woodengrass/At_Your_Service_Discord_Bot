@@ -1,40 +1,27 @@
-﻿import json
-from typing import Any
+import json
+from collections.abc import Callable
+from typing import TypeVar
 
-from core.database import get_db
+import aiosqlite
+
+from core.database import database_operation
+from core.guild_setting_definitions import Setting
+
+T = TypeVar("T")
+StoredSettings = dict[str, dict[str, object]]
 
 
-async def get_all_data() -> dict[str, dict]:
-    """
-    取得所有伺服器的通用設定與模組設定，重建成與舊版 JSON 相容的巢狀結構，供記憶體快取載入使用。
-
-    Returns:
-        dict，格式為 {guild_id 字串: {"common": {...}, "modules": {模組名稱: {...}}}}
-    """
-    db = get_db()
-    all_data: dict[str, dict] = {}
-    async with db.execute("SELECT guild_id, section, key, value_json FROM guild_settings") as cursor:
-        async for guild_id, section, key, value_json in cursor:
-            guild_data = all_data.setdefault(str(guild_id), {"common": {}, "modules": {}})
-            value = json.loads(value_json)
-            if section == "common":
-                guild_data["common"][key] = value
-            else:
-                guild_data["modules"].setdefault(section, {})[key] = value
+async def get_all_data() -> dict[int, StoredSettings]:
+    all_data: dict[int, StoredSettings] = {}
+    async with database_operation() as db:
+        async with db.execute("SELECT guild_id, section, key, value_json FROM guild_settings") as cursor:
+            async for guild_id, section, key, value_json in cursor:
+                guild_data = all_data.setdefault(guild_id, {})
+                guild_data.setdefault(section, {})[key] = json.loads(value_json)
     return all_data
 
 
-async def set_value(guild_id: int, section: str, key: str, value: Any) -> None:
-    """
-    新增或更新一筆設定值。
-
-    Args:
-        guild_id: 伺服器 ID
-        section: "common" 或實際模組名稱
-        key: 設定鍵值
-        value: 設定內容，會以 JSON 編碼儲存
-    """
-    db = get_db()
+async def _write_value(db: aiosqlite.Connection, guild_id: int, setting: Setting[T], value: T) -> None:
     await db.execute(
         """
         INSERT INTO guild_settings (guild_id, section, key, value_json)
@@ -42,8 +29,27 @@ async def set_value(guild_id: int, section: str, key: str, value: Any) -> None:
         ON CONFLICT (guild_id, section, key) DO UPDATE SET
             value_json = excluded.value_json
         """,
-        (guild_id, section, key, json.dumps(value, ensure_ascii=False))
+        (guild_id, setting.section, setting.key, json.dumps(setting.encode(value), ensure_ascii=False)),
     )
-    await db.commit()
 
 
+async def set_value(guild_id: int, setting: Setting[T], value: T) -> None:
+    setting.require_registered()
+    async with database_operation(write=True) as db:
+        await _write_value(db, guild_id, setting, value)
+
+
+async def update_value(guild_id: int, setting: Setting[T], update: Callable[[T], T]) -> tuple[T, bool]:
+    setting.require_registered()
+    async with database_operation(write=True) as db:
+        async with db.execute(
+            "SELECT key, value_json FROM guild_settings WHERE guild_id = ? AND section = ? AND key IN (?, ?)",
+            (guild_id, setting.section, setting.key, setting.legacy_key),
+        ) as cursor:
+            values = {key: json.loads(value_json) async for key, value_json in cursor}
+        previous = setting.resolve(values)
+        value = update(previous)
+        changed = value != previous
+        if changed:
+            await _write_value(db, guild_id, setting, value)
+    return value, changed

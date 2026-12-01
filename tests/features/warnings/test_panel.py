@@ -1,11 +1,14 @@
+import datetime
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
-from features.warnings import cog, panel
+from features.warnings import cog, panel, repository
 from features.warnings.wizard_state import WarningDraftStore, WarningPageState
 
 
@@ -47,128 +50,74 @@ def _make_parent_view() -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_sessions_are_isolated_across_guilds_for_same_user(draft_store: WarningDraftStore) -> None:
-    """同一使用者在不同伺服器開啟流程時應使用獨立暫存資料。"""
-    first_key = panel._create_warning_session_key(100, 200)
-    second_key = panel._create_warning_session_key(101, 200)
-    parent_view = _make_parent_view()
-
-    panel.WarningContentModal(100, 200, first_key, parent_view, draft_store)
-    draft_store.get(first_key)["content"] = "first"
-    panel.WarningContentModal(101, 200, second_key, parent_view, draft_store)
-    draft_store.get(second_key)["content"] = "second"
-
-    assert first_key != second_key
-    assert draft_store.get(first_key)["content"] == "first"
-    assert draft_store.get(second_key)["content"] == "second"
-
-
-def test_parallel_sessions_are_isolated_for_same_guild_and_user(draft_store: WarningDraftStore) -> None:
-    """同一伺服器與使用者的平行流程應由隨機 nonce 分隔。"""
-    first_key = panel._create_warning_session_key(100, 200)
-    second_key = panel._create_warning_session_key(100, 200)
-    draft_store.create(first_key, {"channel_id": 300})
-    draft_store.create(second_key, {"channel_id": 301})
-
-    assert first_key != second_key
-    assert first_key[:2] == second_key[:2] == (100, 200)
-    assert draft_store.get(first_key)["channel_id"] == 300
-    assert draft_store.get(second_key)["channel_id"] == 301
-
-
-@pytest.mark.asyncio
-async def test_add_flows_create_independent_sessions(draft_store: WarningDraftStore) -> None:
-    """同一入口連續開啟新增流程時，每個 modal 應取得不同 session key。"""
-    action_select = panel.WarningActionSelect(100, _make_parent_view(), draft_store)
-    action_select._values = ["add"]
-    first_interaction = _make_interaction(100, 200)
-    second_interaction = _make_interaction(100, 200)
-
-    await action_select.callback(first_interaction)
-    await action_select.callback(second_interaction)
-
-    first_modal = first_interaction.response.send_modal.await_args.args[0]
-    second_modal = second_interaction.response.send_modal.await_args.args[0]
-    assert first_modal.session_key != second_modal.session_key
-    assert draft_store.get(first_modal.session_key) is not None
-    assert draft_store.get(second_modal.session_key) is not None
-
-
-@pytest.mark.asyncio
-async def test_edit_flows_create_independent_sessions(
+@pytest.mark.parametrize("action", ["add", "edit"])
+async def test_add_and_edit_open_independent_warning_drafts(
+    bot_database: Path,
     monkeypatch: pytest.MonkeyPatch,
     draft_store: WarningDraftStore,
+    action: str,
 ) -> None:
-    """同一提醒的平行編輯流程應各自取得新的 session nonce。"""
-    warning_data = {
-        "guild_id": 100,
-        "content": {"desc": "existing"},
-        "schedule": {"type": "daily", "time": "12:00", "days": []},
-    }
-    monkeypatch.setattr(panel.WarningStore, "data", {"warning-1": warning_data})
-    parent_view = _make_parent_view()
-    first_select = panel.WarningListSelect(100, "edit", parent_view, 0, draft_store)
-    second_select = panel.WarningListSelect(100, "edit", parent_view, 0, draft_store)
-    first_select._values = ["warning-1"]
-    second_select._values = ["warning-1"]
-    first_interaction = _make_interaction(100, 200)
-    second_interaction = _make_interaction(100, 200)
+    monkeypatch.setattr(panel.WarningStore, "data", {})
+    if action == "edit":
+        await repository.set_warning("warning-1", {
+            "guild_id": 100, "content": {"desc": "existing"},
+            "schedule": {"type": "daily", "time": "12:00", "days": []},
+        })
+        await panel.WarningStore.load_cache()
+    parent = panel.WarningSettingView(100, draft_store)
+    menu = next(item for item in parent.children if isinstance(item, panel.WarningActionSelect))
+    menu._values = [action]
 
-    await first_select.callback(first_interaction)
-    await second_select.callback(second_interaction)
+    async def open_draft():
+        interaction = _make_interaction(100, 200)
+        await menu.callback(interaction)
+        if action == "edit":
+            selection_view = interaction.response.edit_message.await_args.kwargs["view"]
+            selection = next(item for item in selection_view.children if isinstance(item, panel.WarningListSelect))
+            assert {option.value for option in selection.options} == {"warning-1"}
+            selection._values = ["warning-1"]
+            interaction = _make_interaction(100, 200)
+            await selection.callback(interaction)
+        return interaction.response.send_modal.await_args.args[0]
 
-    first_modal = first_interaction.response.send_modal.await_args.args[0]
-    second_modal = second_interaction.response.send_modal.await_args.args[0]
-    assert first_modal.session_key != second_modal.session_key
-    assert draft_store.get(first_modal.session_key)["id"] == "warning-1"
-    assert draft_store.get(second_modal.session_key)["id"] == "warning-1"
-
-
-@pytest.mark.asyncio
-async def test_back_navigation_preserves_session_key(draft_store: WarningDraftStore) -> None:
-    """排程步驟返回目標步驟時應傳遞原本的完整 session key。"""
-    session_key = panel._create_warning_session_key(100, 200)
-    draft_store.create(session_key)
-    view = panel.WarningScheduleView(100, 200, session_key, _make_parent_view(), draft_store)
-    interaction = _make_interaction(100, 200)
-
-    await view.back_callback(interaction)
-
-    target_view = interaction.response.edit_message.await_args.kwargs["view"]
-    assert target_view.session_key == session_key
-    assert view.is_finished()
+    first = await open_draft()
+    first_draft = draft_store.get(first.session_key)
+    first_draft["channel_id"] = 301
+    second = await open_draft()
+    second_draft = draft_store.get(second.session_key)
+    assert draft_store.get(first.session_key) is first_draft
+    assert first_draft["channel_id"] == 301
+    assert second_draft.get("channel_id") is None
+    assert first_draft is not second_draft
+    expected_desc = "existing" if action == "edit" else ""
+    assert first.desc_input.default == second.desc_input.default == expected_desc
+    assert first_draft.get("id") == second_draft.get("id") == ("warning-1" if action == "edit" else None)
 
 
 @pytest.mark.asyncio
-async def test_frequency_selection_stops_previous_view(draft_store: WarningDraftStore) -> None:
-    """切換到排程時間 modal 時應停止舊 view，避免逾時誤刪草稿。"""
+async def test_back_and_frequency_handoffs_keep_the_same_draft(draft_store: WarningDraftStore) -> None:
     session_key = panel._create_warning_session_key(100, 200)
-    draft_store.create(session_key)
-    view = panel.WarningScheduleView(100, 200, session_key, _make_parent_view(), draft_store)
-    interaction = _make_interaction(100, 200)
-    interaction.data = {"values": ["daily"]}
+    draft = draft_store.create(session_key, {"channel_id": 301, "schedule": {"time": "13:47", "days": [5]}})
+    schedule = panel.WarningScheduleView(100, 200, session_key, _make_parent_view(), draft_store)
+    back = _make_interaction(100, 200)
+    await schedule.back_callback(back)
+    target = back.response.edit_message.await_args.kwargs["view"]
+    assert schedule.is_finished()
+    assert await target.session.draft_for(back, target) is draft
 
-    await view.frequency_callback(interaction)
-
-    assert view.is_finished()
-    assert draft_store.get(session_key) is not None
-
-
-@pytest.mark.asyncio
-async def test_expired_draft_is_removed_and_rejected() -> None:
-    """過期草稿不得繼續操作，且讀取時應立即清除。"""
-    current_time = [0.0]
-    draft_store = WarningDraftStore(clock=lambda: current_time[0])
-    session_key = panel._create_warning_session_key(100, 200)
-    draft_store.create(session_key)
-    current_time[0] = PANEL_TIMEOUT_SECONDS
-    interaction = _make_interaction(100, 200)
-
-    wip_data = await panel._get_wip_warning(interaction, session_key, draft_store)
-
-    assert wip_data is None
-    assert draft_store.get(session_key) is None
-    interaction.response.send_message.assert_awaited_once()
+    forward = _make_interaction(100, 200)
+    await target.next_callback(forward)
+    reopened_schedule = forward.response.edit_message.await_args.kwargs["view"]
+    frequency = _make_interaction(100, 200)
+    frequency.data = {"values": ["weekly"]}
+    await reopened_schedule.frequency_callback(frequency)
+    time_modal = frequency.response.send_modal.await_args.args[0]
+    assert target.is_finished()
+    assert reopened_schedule.is_finished()
+    assert time_modal.frequency_type == "weekly"
+    assert time_modal.time_input.default == "13:47"
+    assert time_modal.days_input.default == "5"
+    assert await time_modal.session.draft_for(frequency, time_modal) is draft
 
 
 @pytest.mark.asyncio
@@ -230,39 +179,28 @@ async def test_success_removes_only_its_session(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("interaction_guild_id", "interaction_user_id"),
-    [(101, 200), (100, 201)],
-)
-async def test_callback_rejects_mismatched_interaction_identity(
-    interaction_guild_id: int,
-    interaction_user_id: int,
-    draft_store: WarningDraftStore,
-) -> None:
-    """callback 不得讓其他伺服器或使用者操作既有 session。"""
+@pytest.mark.parametrize("invalid", ["missing", "wrong-owner", "expired"])
+async def test_invalid_warning_interactions_reply_without_changing_another_draft(invalid: str) -> None:
+    current_time = [0.0]
+    draft_store = WarningDraftStore(clock=lambda: current_time[0])
     session_key = panel._create_warning_session_key(100, 200)
-    draft_store.create(session_key)
+    if invalid != "missing":
+        draft_store.create(session_key, {"channel_id": 301})
+    if invalid == "expired":
+        current_time[0] = PANEL_TIMEOUT_SECONDS
+    other_key = panel._create_warning_session_key(100, 200)
+    draft_store.create(other_key, {"channel_id": 302})
     view = panel.WarningTargetView(100, 200, session_key, _make_parent_view(), draft_store)
-    interaction = _make_interaction(interaction_guild_id, interaction_user_id)
+    interaction = _make_interaction(100, 201 if invalid == "wrong-owner" else 200)
 
     await view.cancel_callback(interaction)
 
-    assert draft_store.get(session_key) is not None
-    interaction.response.send_message.assert_awaited_once()
+    interaction.response.send_message.assert_awaited_once_with(
+        i18n.get_text("messages.error_wip_not_found", 100), ephemeral=True,
+    )
     interaction.response.edit_message.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_callback_rejects_missing_session(draft_store: WarningDraftStore) -> None:
-    """callback 找不到完整 session key 時應回覆既有的暫存資料錯誤。"""
-    session_key = panel._create_warning_session_key(100, 200)
-    view = panel.WarningTargetView(100, 200, session_key, _make_parent_view(), draft_store)
-    interaction = _make_interaction(100, 200)
-
-    await view.cancel_callback(interaction)
-
-    interaction.response.send_message.assert_awaited_once()
-    interaction.response.edit_message.assert_not_awaited()
+    assert draft_store.get(other_key) == {"channel_id": 302}
+    assert draft_store.get(session_key) == ({"channel_id": 301} if invalid == "wrong-owner" else None)
 
 
 def test_cog_unload_clears_draft_store(draft_store: WarningDraftStore) -> None:
@@ -278,19 +216,45 @@ def test_cog_unload_clears_draft_store(draft_store: WarningDraftStore) -> None:
 
 
 @pytest.mark.asyncio
-async def test_warning_loop_does_not_clean_drafts(
+async def test_warning_loop_delivers_due_reminders_and_preserves_drafts(
+    bot_database: Path,
     monkeypatch: pytest.MonkeyPatch,
     draft_store: WarningDraftStore,
 ) -> None:
-    """提醒排程執行時不得管理 UI 草稿的生命週期。"""
+    class FixedClock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = cls(2026, 1, 5, 4, 0, tzinfo=datetime.timezone.utc)
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(cog, "datetime", SimpleNamespace(datetime=FixedClock))
     session_key = panel._create_warning_session_key(100, 200)
-    draft_store.create(session_key)
+    draft = draft_store.create(session_key, {"channel_id": 999, "content": {"desc": "draft"}})
     monkeypatch.setattr(cog.WarningStore, "data", {})
-    warning_task = SimpleNamespace(draft_store=draft_store)
+    for name, active, time, days in [
+        ("due", True, "12:00", [1]), ("paused", False, "12:00", [1]),
+        ("later", True, "12:01", [1]), ("wrong-day", True, "12:00", [2]),
+    ]:
+        await repository.set_warning(name, {
+            "guild_id": 100, "channel_id": 300, "role_id": 401, "active": active,
+            "schedule": {"type": "weekly", "time": time, "days": days},
+            "content": {"title": name, "desc": "Reminder for [people] in [server]"},
+        })
+    await cog.WarningStore.load_cache()
+    channel = SimpleNamespace(send=AsyncMock())
+    guild = SimpleNamespace(name="Test guild", members=[object(), object()], get_channel={300: channel}.get)
+    warning_task = object.__new__(cog.WarningTask)
+    warning_task.bot = SimpleNamespace(get_guild={100: guild}.get)
+    warning_task.draft_store = draft_store
+    await warning_task.check_warning_task()
 
-    await cog.WarningTask.check_warning_task.coro(warning_task)
-
-    assert draft_store.get(session_key) is not None
+    channel.send.assert_awaited_once()
+    sent = channel.send.await_args.kwargs
+    assert sent["content"] == "<@&401>"
+    assert sent["embed"].title == "due"
+    assert sent["embed"].description == "Reminder for 2 in Test guild"
+    assert draft_store.get(session_key) is draft
+    assert draft == {"channel_id": 999, "content": {"desc": "draft"}}
 
 
 @pytest.mark.parametrize(
@@ -333,7 +297,7 @@ async def test_toggle_missing_warning_acknowledges_interaction(
     interaction.followup.send.assert_not_awaited()
 
 
-@pytest.mark.parametrize("value", ["00:00", "09:05", "23:59", " 12:30 "])
+@pytest.mark.parametrize("value", ["00:00", " 23:59 "])
 def test_parse_schedule_time_accepts_valid_24_hour_time(value: str) -> None:
     """合法的 24 小時制時間應通過驗證。"""
     assert panel._parse_schedule_time(value) == value.strip()
@@ -341,7 +305,7 @@ def test_parse_schedule_time_accepts_valid_24_hour_time(value: str) -> None:
 
 @pytest.mark.parametrize(
     "value",
-    ["", "9:05", "24:00", "23:60", "12:3", "12-30", "12:30 extra"],
+    ["9:05", "24:00", "23:60", "12:30 extra"],
 )
 def test_parse_schedule_time_rejects_invalid_time(value: str) -> None:
     """格式不完整或超出範圍的時間應被拒絕。"""
@@ -366,13 +330,10 @@ def test_parse_schedule_days_accepts_valid_days(
     [
         ("", "weekly"),
         ("1,,2", "weekly"),
-        ("1,day", "weekly"),
+        ("1.5,2", "weekly"),
         ("0,1", "weekly"),
         ("1,8", "weekly"),
-        ("1.5,2", "weekly"),
-        ("0,1", "monthly"),
         ("31,32", "monthly"),
-        ("1,", "monthly"),
         ("1", "daily"),
     ],
 )

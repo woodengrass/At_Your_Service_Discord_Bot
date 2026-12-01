@@ -1,50 +1,38 @@
-﻿import asyncio
+import asyncio
 import datetime
 import logging
-import os
 import re
-import tempfile
 import time
-import warnings
-from urllib.parse import urljoin, urlparse
 
 import aiohttp
 import discord
-import imagehash
 from discord.ext import commands, tasks
-from dotenv import load_dotenv
-from PIL import Image
-from pyzbar.pyzbar import decode as decode_qr_codes
 
+from core.attachment_download import AttachmentTooLargeError, attachment_file, download_attachment
 from core.audit_log_repository import add_log_entry
 from core.config import CONFIG
+from core.guild_setting_definitions import (
+    LINK_CHECKER_ENABLED,
+    LINK_CHECKER_IMAGE_HASH,
+    LINK_CHECKER_QR_CODE,
+    LOG_CHANNEL_ID,
+)
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
-from features.link_checker.repository import get_all_keywords, get_all_scam_hashes, seed_default_keywords_if_empty
-from features.link_checker.url_safety import PublicAddressResolver, is_safe_public_url
+from features.link_checker.image_safety import IMAGE_MAX_PIXELS, is_image_attachment, process_image
+from features.link_checker.service import ScamHashes, link_checker_data
+from features.link_checker.url_client import check_google_safe_browsing, request_redirect, unshorten_url
+from features.link_checker.url_safety import PublicAddressResolver
 
 logger = logging.getLogger(__name__)
-
-load_dotenv("token.env")
-
-GOOGLE_API_KEY = os.getenv("GOOGLE_SAFE_BROWSING_KEY")
-MAX_SHORT_URL_REDIRECTS = 3
-REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
-
-IMAGE_FILE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
-SCAM_IMAGE_HAMMING_THRESHOLD = 8  # 感知雜湊漢明距離門檻，數值越小代表要求越接近原圖
-IMAGE_DOWNLOAD_CHUNK_SIZE_BYTES = 64 * 1024
 
 link_checker_config = CONFIG.get("link_checker", {})
 IMAGE_SCAM_TIMEOUT_HOURS = link_checker_config.get("image_scam_timeout_hours", 240)
 IMAGE_SCAM_TIMEOUT_DURATION = datetime.timedelta(hours=IMAGE_SCAM_TIMEOUT_HOURS)
 IMAGE_MAX_FILE_BYTES = link_checker_config.get("image_max_file_bytes", 20 * 1024 * 1024)
-IMAGE_MAX_PIXELS = link_checker_config.get("image_max_pixels", 40_000_000)
-# Pillow 在讀取圖片標頭時即套用像素硬上限，避免進入完整解碼流程。
-Image.MAX_IMAGE_PIXELS = IMAGE_MAX_PIXELS
 
 
-class ImageFileTooLargeError(ValueError):
+class ImageFileTooLargeError(AttachmentTooLargeError):
     """圖片附件超過設定大小限制。"""
 
 
@@ -63,11 +51,9 @@ class LinkChecker(commands.Cog):
             "buff.ly", "adf.ly", "ow.ly", "j.mp", "su.pr", "bc.vc", "zz.gd"
         }
 
-        self.cache: dict[str, tuple[bool, float]] = {}
+        self.cache: dict[str, tuple[bool, float, tuple[str, ...]]] = {}
         self.cache_ttl = 3600  # 快取存活 1 小時
         self.session: aiohttp.ClientSession | None = None
-        self.suspicious_keywords: list[str] = []
-        self.scam_hashes: list[tuple[str, str]] = []
         self.max_image_bytes = IMAGE_MAX_FILE_BYTES
         self.max_image_pixels = IMAGE_MAX_PIXELS
 
@@ -80,21 +66,7 @@ class LinkChecker(commands.Cog):
         connector = aiohttp.TCPConnector(resolver=PublicAddressResolver(), ttl_dns_cache=0)
         timeout = aiohttp.ClientTimeout(total=5, connect=3, sock_read=3)
         self.session = aiohttp.ClientSession(connector=connector, timeout=timeout)
-        await seed_default_keywords_if_empty()
-        await self.reload_keywords()
-        await self.reload_scam_hashes()
-
-    async def reload_keywords(self) -> None:
-        """
-        從資料庫重新載入可疑關鍵字快取，新增/刪除關鍵字後呼叫可立即生效。
-        """
-        self.suspicious_keywords = await get_all_keywords()
-
-    async def reload_scam_hashes(self) -> None:
-        """
-        從資料庫重新載入已知詐騙圖片的感知雜湊快取，新增/刪除雜湊後呼叫可立即生效。
-        """
-        self.scam_hashes = await get_all_scam_hashes()
+        await link_checker_data.load()
 
     async def cog_unload(self) -> None:
         """
@@ -112,8 +84,8 @@ class LinkChecker(commands.Cog):
         now = time.time()
         expired_keys = [
             cache_key
-            for cache_key, cache_value in self.cache.items()
-            if now - cache_value[1] > self.cache_ttl
+            for cache_key, (_, timestamp, _) in self.cache.items()
+            if now - timestamp > self.cache_ttl
         ]
         for cache_key in expired_keys:
             del self.cache[cache_key]
@@ -128,21 +100,7 @@ class LinkChecker(commands.Cog):
         Returns:
             True 表示已啟用
         """
-        config = GuildSettings.get_module_config(guild_id, "link_checker")
-        return config.get("enabled", False)
-
-    def is_whitelisted(self, user_id: int, guild_id: int) -> bool:
-        """
-        檢查使用者是否在伺服器共用白名單中。
-
-        Args:
-            user_id: 使用者 ID
-            guild_id: 伺服器 ID
-
-        Returns:
-            True 表示使用者在白名單中
-        """
-        return str(user_id) in GuildSettings.get_whitelist(guild_id)
+        return GuildSettings.get(guild_id, LINK_CHECKER_ENABLED)
 
     def is_qr_code_check_enabled(self, guild_id: int) -> bool:
         """
@@ -154,8 +112,7 @@ class LinkChecker(commands.Cog):
         Returns:
             True 表示已啟用（預設開啟）
         """
-        config = GuildSettings.get_module_config(guild_id, "link_checker")
-        return config.get("qr_code_enabled", True)
+        return GuildSettings.get(guild_id, LINK_CHECKER_QR_CODE)
 
     def is_image_hash_check_enabled(self, guild_id: int) -> bool:
         """
@@ -167,92 +124,16 @@ class LinkChecker(commands.Cog):
         Returns:
             True 表示已啟用（預設開啟）
         """
-        config = GuildSettings.get_module_config(guild_id, "link_checker")
-        return config.get("image_hash_enabled", True)
+        return GuildSettings.get(guild_id, LINK_CHECKER_IMAGE_HASH)
 
     async def unshorten_url(self, url: str) -> str:
-        """
-        若網址屬於已知短網址服務，還原為原始網址。
-
-        Args:
-            url: 原始網址
-
-        Returns:
-            還原後的網址；若非短網址或還原失敗則回傳原網址
-        """
-        parsed_url = urlparse(url)
-        domain = parsed_url.hostname.lower() if parsed_url.hostname else ""
-        if domain not in self.shortener_domains:
-            return url
-
-        current_url = url
-        try:
-            for _redirect_count in range(MAX_SHORT_URL_REDIRECTS + 1):
-                if not is_safe_public_url(current_url):
-                    logger.warning("拒絕展開不安全的短網址目標：%s", current_url)
-                    return url
-
-                status, location = await self._request_redirect(current_url)
-                if status not in REDIRECT_STATUS_CODES or not location:
-                    return current_url
-                current_url = urljoin(current_url, location)
-
-            logger.warning("短網址重新導向次數超過上限：%s", url)
-        except Exception as error:
-            logger.error(f"短網址還原失敗：{error}", exc_info=True)
-        return url
+        return await unshorten_url(url, self.shortener_domains, self._request_redirect)
 
     async def _request_redirect(self, url: str) -> tuple[int, str | None]:
-        """
-        對單一 URL 發出不自動跟隨的輕量請求，回傳狀態碼與 Location。
-
-        Args:
-            url: 已通過基本結構驗證的網址
-
-        Returns:
-            HTTP 狀態碼與 Location 標頭；沒有 Location 時回傳 None
-        """
-        if self.session is None:
-            raise RuntimeError("HTTP session 尚未初始化")
-        async with self.session.head(url, allow_redirects=False) as response:
-            if response.status not in {405, 501}:
-                return response.status, response.headers.get("Location")
-
-        headers = {"Range": "bytes=0-0"}
-        async with self.session.get(url, headers=headers, allow_redirects=False) as response:
-            return response.status, response.headers.get("Location")
+        return await request_redirect(self.session, url)
 
     async def check_google_safe_browsing(self, url: str) -> bool:
-        """
-        呼叫 Google Safe Browsing API 檢查網址是否為已知威脅。
-        Google 已將 v4 的 threatMatches:find 方法標示為棄用，改用 v5alpha1 的 urls:search，
-        此端點目前仍是 Google 標示的 Alpha 版本，格式未來仍可能調整。
-
-        Args:
-            url: 欲檢查的網址
-
-        Returns:
-            True 表示安全；若 API 未設定或呼叫失敗則預設回傳 True
-        """
-        if not GOOGLE_API_KEY:
-            return True
-
-        api_url = "https://safebrowsing.googleapis.com/v5alpha1/urls:search"
-        params = {"key": GOOGLE_API_KEY, "urls[]": url}
-
-        try:
-            async with self.session.get(api_url, params=params, timeout=3) as response:
-                if response.status == 200:
-                    data = await response.json()
-
-                    if data.get("threats"):
-                        return False
-                else:
-                    logger.error(f"Google Safe Browsing API 回應錯誤：{response.status}")
-        except Exception as e:
-            logger.error(f"Google Safe Browsing API 請求失敗：{e}", exc_info=True)
-
-        return True
+        return await check_google_safe_browsing(self.session, url)
 
     async def check_url_safety(self, url: str) -> bool:
         """
@@ -264,9 +145,11 @@ class LinkChecker(commands.Cog):
         Returns:
             True 表示安全
         """
+        keywords = await link_checker_data.get_keywords()
         if url in self.cache:
-            is_safe, timestamp = self.cache[url]
-            if time.time() - timestamp < self.cache_ttl:
+            is_safe, timestamp, checked_keywords = self.cache[url]
+            # A verdict belongs to the keyword snapshot that produced it.
+            if checked_keywords is keywords and time.time() - timestamp < self.cache_ttl:
                 return is_safe
 
         final_url = await self.unshorten_url(url)
@@ -274,7 +157,7 @@ class LinkChecker(commands.Cog):
 
         is_safe = True
 
-        for keyword in self.suspicious_keywords:
+        for keyword in keywords:
             if keyword in final_url_lower:
                 is_safe = False
                 break
@@ -282,107 +165,25 @@ class LinkChecker(commands.Cog):
         if is_safe:
             is_safe = await self.check_google_safe_browsing(final_url)
 
-        self.cache[url] = (is_safe, time.time())
+        verdict = (is_safe, time.time(), keywords)
+        self.cache[url] = verdict
         if final_url != url:
-            self.cache[final_url] = (is_safe, time.time())
+            self.cache[final_url] = verdict
 
         return is_safe
 
-    def _is_image_attachment(self, attachment: discord.Attachment) -> bool:
-        """
-        判斷附件是否為圖片檔案。
-
-        Args:
-            attachment: Discord 附件物件
-
-        Returns:
-            True 表示是圖片
-        """
-        if attachment.content_type and attachment.content_type.startswith("image/"):
-            return True
-        return attachment.filename.lower().endswith(IMAGE_FILE_EXTENSIONS)
-
     async def _download_image_attachment(self, attachment: discord.Attachment, temp_filename: str) -> None:
-        """
-        以固定大小區塊將圖片附件串流寫入暫存檔，並在下載途中再次檢查總大小。
+        await download_attachment(
+            self.session, attachment, temp_filename,
+            max_bytes=self.max_image_bytes,
+            too_large=ImageFileTooLargeError,
+            failure_message="下載圖片附件失敗，狀態碼：{status}",
+        )
 
-        Args:
-            attachment: 要下載的 Discord 圖片附件
-            temp_filename: 暫存檔完整路徑
-
-        Raises:
-            ImageFileTooLargeError: 附件大小超過設定上限
-            RuntimeError: HTTP session 尚未初始化或下載回應失敗
-        """
-        if attachment.size > self.max_image_bytes:
-            raise ImageFileTooLargeError
-        if self.session is None:
-            raise RuntimeError("HTTP session 尚未初始化")
-
-        downloaded_bytes = 0
-        async with self.session.get(attachment.url) as response:
-            if response.status != 200:
-                raise RuntimeError(f"下載圖片附件失敗，狀態碼：{response.status}")
-            with open(temp_filename, "wb") as temp_file:
-                async for chunk in response.content.iter_chunked(IMAGE_DOWNLOAD_CHUNK_SIZE_BYTES):
-                    downloaded_bytes += len(chunk)
-                    if downloaded_bytes > self.max_image_bytes:
-                        raise ImageFileTooLargeError
-                    temp_file.write(chunk)
-
-    def _process_image(self, image_filename: str, check_qr: bool, check_hash: bool) -> tuple[list[str], str | None]:
-        """
-        同步處理單張圖片：解碼 QR code 取得網址、計算感知雜湊並比對已知詐騙圖片。
-        內含 CPU-bound 運算（QR 解碼、雜湊計算），呼叫端應以 asyncio.to_thread 執行，避免阻塞事件迴圈。
-
-        Args:
-            image_filename: 圖片暫存檔完整路徑
-            check_qr: 是否解碼 QR code
-            check_hash: 是否比對詐騙圖片感知雜湊
-
-        Returns:
-            (QR code 中解出的網址清單, 相符的詐騙圖片標籤；沒有相符則為 None)
-        """
-        qr_urls: list[str] = []
-        matched_label: str | None = None
-
-        if not check_qr and not check_hash:
-            return qr_urls, matched_label
-
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", Image.DecompressionBombWarning)
-                with Image.open(image_filename) as image:
-                    if image.width * image.height > self.max_image_pixels:
-                        logger.warning("圖片像素超過上限：%s", image_filename)
-                        return qr_urls, matched_label
-
-                    if check_qr:
-                        try:
-                            for qr_code in decode_qr_codes(image):
-                                try:
-                                    qr_urls.append(qr_code.data.decode("utf-8"))
-                                except UnicodeDecodeError:
-                                    continue
-                        except Exception as error:
-                            logger.error(f"QR code 解碼失敗：{error}", exc_info=True)
-
-                    if check_hash:
-                        try:
-                            current_hash = imagehash.phash(image)
-                            for scam_hash_hex, label in self.scam_hashes:
-                                scam_hash = imagehash.hex_to_hash(scam_hash_hex)
-                                if current_hash - scam_hash <= SCAM_IMAGE_HAMMING_THRESHOLD:
-                                    matched_label = label
-                                    break
-                        except Exception as error:
-                            logger.error(f"圖片感知雜湊比對失敗：{error}", exc_info=True)
-        except (Image.DecompressionBombWarning, Image.DecompressionBombError):
-            logger.warning("拒絕像素超過上限的圖片：%s", image_filename)
-        except Exception as error:
-            logger.error(f"開啟圖片附件失敗：{error}", exc_info=True)
-
-        return qr_urls, matched_label
+    def _process_image(
+        self, image_filename: str, check_qr: bool, scam_hashes: ScamHashes
+    ) -> tuple[list[str], str | None]:
+        return process_image(image_filename, check_qr, scam_hashes, max_pixels=self.max_image_pixels)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -399,7 +200,7 @@ class LinkChecker(commands.Cog):
         if not self.is_module_enabled(message.guild.id):
             return
 
-        if self.is_whitelisted(message.author.id, message.guild.id):
+        if GuildSettings.is_protection_exempt(message.guild.id, message.author.id):
             return
 
         check_qr = self.is_qr_code_check_enabled(message.guild.id)
@@ -410,30 +211,21 @@ class LinkChecker(commands.Cog):
 
         if (check_qr or check_hash) and message.attachments:
             for attachment in message.attachments:
-                if not self._is_image_attachment(attachment):
+                if not is_image_attachment(attachment):
                     continue
-                temp_filename = None
                 try:
-                    suffix = os.path.splitext(attachment.filename)[1]
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-                        temp_filename = temp_file.name
-                    await self._download_image_attachment(attachment, temp_filename)
-                    qr_urls, matched_label = await asyncio.to_thread(
-                        self._process_image, temp_filename, check_qr, check_hash
-                    )
-                    urls.extend(qr_urls)
-                    if matched_label and image_scam_label is None:
-                        image_scam_label = matched_label
+                    async with attachment_file(attachment, self._download_image_attachment) as temp_filename:
+                        scam_hashes = await link_checker_data.get_scam_hashes() if check_hash else ()
+                        qr_urls, matched_label = await asyncio.to_thread(
+                            self._process_image, temp_filename, check_qr, scam_hashes
+                        )
+                        urls.extend(qr_urls)
+                        if matched_label and image_scam_label is None:
+                            image_scam_label = matched_label
                 except ImageFileTooLargeError:
                     logger.warning("略過超過大小上限的圖片附件：%s", attachment.filename)
                 except Exception as error:
                     logger.error(f"下載或處理附件圖片失敗：{error}", exc_info=True)
-                finally:
-                    if temp_filename and os.path.exists(temp_filename):
-                        try:
-                            os.remove(temp_filename)
-                        except Exception as error:
-                            logger.error(f"刪除圖片暫存檔案失敗：{error}", exc_info=True)
 
         if not urls and not image_scam_label:
             return
@@ -495,9 +287,9 @@ class LinkChecker(commands.Cog):
         except Exception as error:
             logger.error(f"禁言詐騙圖片使用者失敗：{error}", exc_info=True)
 
-        announcement_id = GuildSettings.get_log_channel(guild.id)
+        announcement_id = GuildSettings.get(guild.id, LOG_CHANNEL_ID)
         if announcement_id:
-            log_channel = guild.get_channel(int(announcement_id))
+            log_channel = guild.get_channel(announcement_id)
             if log_channel:
                 try:
                     log_message = i18n.get_text(
@@ -511,4 +303,3 @@ class LinkChecker(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(LinkChecker(bot))
-

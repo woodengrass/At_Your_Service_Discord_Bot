@@ -1,5 +1,8 @@
+import ast
 import json
+import re
 from pathlib import Path
+from string import Formatter
 from typing import Any
 
 LANGUAGES_JSON_PATH = Path(__file__).resolve().parents[2] / "locales" / "languages.json"
@@ -32,64 +35,62 @@ def _load_languages_json() -> dict[str, Any]:
         return json.load(file, object_pairs_hook=_raise_on_duplicate_keys)
 
 
-def _collect_translation_leaves(node: Any, path: str, leaves: dict[str, dict[str, str]]) -> None:
-    """遞迴走訪翻譯字典，收集所有語系葉節點（值皆為字串的物件）。
+def test_catalog_has_unique_keys_and_complete_translations() -> None:
+    catalog = _load_languages_json()
+    assert catalog
 
-    Args:
-        node: 目前走訪到的節點，可能是 dict 或其他 JSON 值。
-        path: 目前節點在字典中的路徑，用於錯誤訊息定位。
-        leaves: 累積收集結果的字典，key 為路徑，value 為該葉節點的語系字典。
-    """
-    if not isinstance(node, dict):
-        return
+    def check(node: dict[str, Any], path: str) -> None:
+        assert isinstance(node, dict) and node, f"{path}: expected a nonempty object"
+        if EXPECTED_LANGUAGE_KEYS.intersection(node):
+            assert node.keys() == EXPECTED_LANGUAGE_KEYS, f"{path}: unexpected locales {sorted(node)}"
+            for locale, text in node.items():
+                assert isinstance(text, str) and text.strip(), f"{path}/{locale}: expected a nonblank string"
+        else:
+            for key, child in node.items():
+                check(child, f"{path}/{key}")
 
-    if node and all(isinstance(value, str) for value in node.values()):
-        leaves[path] = node
-        return
-
-    for key, value in node.items():
-        _collect_translation_leaves(value, f"{path}/{key}", leaves)
+    check(catalog, "catalog")
 
 
-def test_languages_json_has_no_duplicate_keys() -> None:
-    """任何層級的物件都不應該有重複 key，否則後者會靜默覆蓋前者。"""
-    _load_languages_json()
+def _format_fields(template: str) -> set[str]:
+    fields = set()
+    for _, field, spec, _ in Formatter().parse(template):
+        if field is not None:
+            fields.add(re.split(r"[.\[]", field, maxsplit=1)[0])
+            fields.update(_format_fields(spec))
+    return fields
 
 
-def test_languages_json_leaf_language_keys_match_exactly() -> None:
-    """每個翻譯葉節點都必須剛好包含三語系，多一個或少一個都要 fail。"""
-    data = _load_languages_json()
-    leaves: dict[str, dict[str, str]] = {}
-    for section, content in data.items():
-        _collect_translation_leaves(content, section, leaves)
+def test_literal_get_text_calls_supply_all_translation_fields() -> None:
+    root = LANGUAGES_JSON_PATH.parents[1]
+    sources = [root / "bot.py"]
+    for package in ("admin", "core", "features", "hubs"):
+        sources.extend(sorted((root / package).rglob("*.py")))
 
-    assert leaves, "languages.json 中沒有找到任何翻譯葉節點，請確認結構是否改變。"
+    translations = _load_languages_json()
+    failures = []
+    for source in sources:
+        for call in ast.walk(ast.parse(source.read_text(encoding="utf-8-sig"))):
+            if not isinstance(call, ast.Call):
+                continue
+            name = getattr(call.func, "attr", getattr(call.func, "id", None))
+            if name != "get_text":
+                continue
+            keywords = {arg.arg: arg.value for arg in call.keywords}
+            key = call.args[0] if call.args else keywords.get("key")
+            if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+                continue
 
-    mismatched: dict[str, str] = {}
-    for path, leaf in leaves.items():
-        actual_keys = frozenset(leaf.keys())
-        if actual_keys != EXPECTED_LANGUAGE_KEYS:
-            missing = EXPECTED_LANGUAGE_KEYS - actual_keys
-            extra = actual_keys - EXPECTED_LANGUAGE_KEYS
-            mismatched[path] = f"缺少: {sorted(missing)}, 多餘: {sorted(extra)}"
+            location = f"{source.relative_to(root)}:{call.lineno} ({key.value})"
+            templates = translations
+            for part in key.value.split("."):
+                templates = templates.get(part, {})
+            if not templates:
+                failures.append(f"{location}: unknown translation key")
+                continue
+            for language in sorted(EXPECTED_LANGUAGE_KEYS):
+                missing = _format_fields(templates[language]) - keywords.keys()
+                if missing:
+                    failures.append(f"{location}: {language} missing {sorted(missing)}")
 
-    assert not mismatched, "以下翻譯節點的語系 key 集合不一致：\n" + "\n".join(
-        f"  {path}: {detail}" for path, detail in mismatched.items()
-    )
-
-
-def test_languages_json_has_no_empty_translation_values() -> None:
-    """翻譯內容不應該是空字串，否則等於該語系沒有翻譯卻不易察覺。"""
-    data = _load_languages_json()
-    leaves: dict[str, dict[str, str]] = {}
-    for section, content in data.items():
-        _collect_translation_leaves(content, section, leaves)
-
-    empty_entries = [
-        f"{path}/{language}"
-        for path, leaf in leaves.items()
-        for language, text in leaf.items()
-        if text.strip() == ""
-    ]
-
-    assert not empty_entries, "以下翻譯節點的內容為空字串：\n" + "\n".join(empty_entries)
+    assert not failures, "\n" + "\n".join(failures)

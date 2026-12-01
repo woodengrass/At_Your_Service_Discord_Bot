@@ -17,7 +17,8 @@ WAL 模式下直接複製 .db 檔可能拿到寫入中途的不一致狀態，ba
 完成後呼叫 `rclone copy` 把整個 backups/ 資料夾同步上去。刻意用 copy 不用 sync：
 sync 會把本地輪替刪掉的舊備份也從雲端硬碟砍掉，copy 只增量上傳、絕不刪除雲端既有檔案，
 異地那份的保留時間由使用者自己在雲端硬碟管理，不受本地輪替政策影響。
-沒設定 BACKUP_RCLONE_REMOTE 或找不到 rclone 執行檔時，只做本地備份，不視為失敗。
+未設定 BACKUP_RCLONE_REMOTE 時只做本地備份。已設定遠端但找不到 rclone 執行檔或同步失敗時，
+本地備份仍會保留，腳本以狀態碼 1 結束。
 """
 
 import datetime
@@ -58,9 +59,6 @@ class DatabaseTarget:
 
 DATABASE_TARGETS: list[DatabaseTarget] = [
     DatabaseTarget(name="bot_db", source_path=PROJECT_ROOT / "data" / "bot.db"),
-    # discord_plugin_platform 的資料庫等 Track L 落地、實際產生資料後再加入這裡，
-    # 例如 DatabaseTarget(name="plugin_platform_db",
-    #                     source_path=PROJECT_ROOT / "discord_plugin_platform" / "data" / "plugin_platform.db")
 ]
 
 

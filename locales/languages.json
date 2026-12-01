@@ -28,41 +28,6 @@
         "en-US": "Switch bot language for this server"
       }
     },
-    "set_announcement": {
-      "description": {
-        "zh-TW": "將當前頻道設為公告頻道",
-        "zh-CN": "将当前频道设为公告频道",
-        "en-US": "Set current channel as announcement channel"
-      }
-    },
-    "add_whitelist": {
-      "description": {
-        "zh-TW": "添加某人到白名單",
-        "zh-CN": "添加某人到白名单",
-        "en-US": "Add user to whitelist"
-      }
-    },
-    "remove_whitelist": {
-      "description": {
-        "zh-TW": "將某人移出白名單",
-        "zh-CN": "将某人移出白名单",
-        "en-US": "Remove user from whitelist"
-      }
-    },
-    "view_config": {
-      "description": {
-        "zh-TW": "查看當前伺服器配置",
-        "zh-CN": "查看当前服务器配置",
-        "en-US": "View current server configuration"
-      }
-    },
-    "set_welcome": {
-      "description": {
-        "zh-TW": "設定歡迎訊息",
-        "zh-CN": "设定欢迎消息",
-        "en-US": "Set welcome message"
-      }
-    },
     "delete": {
       "description": {
         "zh-TW": "刪除最近的訊息",
@@ -75,13 +40,6 @@
         "zh-TW": "建立客服單按鈕",
         "zh-CN": "建立客服单按钮",
         "en-US": "Create ticket panel button"
-      }
-    },
-    "toggle_delete_log": {
-      "description": {
-        "zh-TW": "開啟或關閉刪除訊息的通報功能",
-        "zh-CN": "开启或关闭删除消息的通报功能",
-        "en-US": "Toggle delete message logging"
       }
     },
     "announcement": {
@@ -374,11 +332,6 @@
       "zh-CN": "请选择要设为公告的频道",
       "en-US": "Select Announcement Channel"
     },
-    "anti_fraud_setting": {
-      "zh-TW": "反詐騙系統設定",
-      "zh-CN": "反诈骗系统设定",
-      "en-US": "Anti-Fraud Settings"
-    },
     "set_honeypot": {
       "zh-TW": "設定蜜罐頻道",
       "zh-CN": "设定蜜罐频道",
@@ -459,11 +412,6 @@
       "zh-CN": "没有可删除的触发词",
       "en-US": "No triggers to delete"
     },
-    "modal_input_title": {
-      "zh-TW": " 填寫資訊",
-      "zh-CN": " 填写信息",
-      "en-US": " Fill Information"
-    },
     "approve": {
       "zh-TW": "通過",
       "zh-CN": "通过",
@@ -473,11 +421,6 @@
       "zh-TW": "拒絕",
       "zh-CN": "拒绝",
       "en-US": "Deny"
-    },
-    "panel_editor_title": {
-      "zh-TW": " 面板編輯器",
-      "zh-CN": " 面板编辑器",
-      "en-US": " Panel Editor"
     },
     "edit_embed": {
       "zh-TW": " 編輯內容",
@@ -503,11 +446,6 @@
       "zh-TW": " 下一步",
       "zh-CN": " 下一步",
       "en-US": " Next"
-    },
-    "cancel_back": {
-      "zh-TW": " 取消 / 返回",
-      "zh-CN": " 取消 / 返回",
-      "en-US": " Cancel / Back"
     },
     "back": {
       "zh-TW": "返回",
@@ -738,16 +676,6 @@
       "zh-TW": "請選擇白名單操作...",
       "zh-CN": "请选择白名单操作...",
       "en-US": "Select whitelist action..."
-    },
-    "back_main": {
-      "zh-TW": "返回主選單",
-      "zh-CN": "返回主菜单",
-      "en-US": "Back to Main Menu"
-    },
-    "desc_back_main": {
-      "zh-TW": "回到反詐騙設定",
-      "zh-CN": "回到反诈骗设定",
-      "en-US": "Return to Anti-Fraud Settings"
     },
     "manage_honeypot": {
       "zh-TW": "管理蜜罐系統 (Honeypot)",
@@ -1096,11 +1024,6 @@
       "zh-CN": " 删除消息通报已 {status}",
       "en-US": " Delete logging is now {status}."
     },
-    "toggle_anti_spam": {
-      "zh-TW": " 防洗版偵測功能已 {status}",
-      "zh-CN": " 防刷屏侦测功能已 {status}",
-      "en-US": " Anti-Spam protection is now {status}."
-    },
     "lang_set": {
       "zh-TW": " 語言已切換為：繁體中文",
       "zh-CN": " 语言已切换为：简体中文",
@@ -1221,11 +1144,6 @@
       "zh-CN": " 设定成功",
       "en-US": " Setting Saved"
     },
-    "error_setting_failed": {
-      "zh-TW": "設定失敗，請稍後再試。",
-      "zh-CN": "设定失败，请稍后再试。",
-      "en-US": "The setting could not be saved. Please try again later."
-    },
     "title_language_updated": {
       "zh-TW": " 語言已更新",
       "zh-CN": " 语言已更新",
@@ -1241,11 +1159,6 @@
       "zh-CN": " 未设定",
       "en-US": " Not set"
     },
-    "error_no_config": {
-      "zh-TW": " 請先設定蜜罐和公告頻道",
-      "zh-CN": " 请先设定蜜罐和公告频道",
-      "en-US": " Please configure Honeypot and Announcement channels first."
-    },
     "whitelist_added": {
       "zh-TW": " 已將 {user} 添加到白名單",
       "zh-CN": " 已将 {user} 添加到白名单",
@@ -1256,11 +1169,6 @@
       "zh-CN": "ℹ {user} 已在白名单中",
       "en-US": "ℹ {user} is already in whitelist."
     },
-    "config_not_found": {
-      "zh-TW": " 配置未找到",
-      "zh-CN": " 配置未找到",
-      "en-US": " Configuration not found."
-    },
     "whitelist_removed": {
       "zh-TW": " 已將 {user} 移出白名單",
       "zh-CN": " 已将 {user} 移出白名单",
@@ -1270,16 +1178,6 @@
       "zh-TW": "ℹ {user} 不在白名單中",
       "zh-CN": "ℹ {user} 不在白名单中",
       "en-US": "ℹ {user} is not in whitelist."
-    },
-    "no_config_record": {
-      "zh-TW": " 當前伺服器沒有配置記錄",
-      "zh-CN": " 当前服务器没有配置记录",
-      "en-US": " No configuration record for this server."
-    },
-    "config_preview": {
-      "zh-TW": " **配置預覽**\n- 蜜罐頻道 ID: `{honeypot}`\n- 公告頻道 ID: `{announcement}`\n- 白名單: {whitelist}",
-      "zh-CN": " **配置预览**\n- 蜜罐频道 ID: `{honeypot}`\n- 公告频道 ID: `{announcement}`\n- 白名单: {whitelist}",
-      "en-US": " **Config Preview**\n- Honeypot ID: `{honeypot}`\n- Announcement ID: `{announcement}`\n- Whitelist: {whitelist}"
     },
     "no_module": {
       "zh-TW": " 找不到 Honeypot 模組",
@@ -1306,20 +1204,20 @@
       "zh-CN": " 人数统计频道已设定，但目前无法更新名称；系统将自动重试。",
       "en-US": " The people count channel is saved, but its name could not be updated. The bot will retry automatically."
     },
-    "error_perm_channel_name": {
-      "zh-TW": " 權限不足，無法修改頻道名稱。",
-      "zh-CN": " 权限不足，无法修改频道名称。",
-      "en-US": " Permission denied: Cannot change channel name."
-    },
     "error_unknown": {
       "zh-TW": "處理時發生錯誤，請稍後再試。",
       "zh-CN": "处理时发生错误，请稍后再试。",
       "en-US": "An error occurred. Please try again later."
     },
-    "set_welcome_success": {
-      "zh-TW": " 已設定此頻道為歡迎頻道並儲存訊息：\n{msg}",
-      "zh-CN": " 已设定此频道为欢迎频道并储存消息：\n{msg}",
-      "en-US": " Welcome channel set. Message saved:\n{msg}"
+    "welcome_content_saved": {
+      "zh-TW": "歡迎訊息已儲存。",
+      "zh-CN": "欢迎消息已保存。",
+      "en-US": "Welcome message saved."
+    },
+    "welcome_channel_saved": {
+      "zh-TW": "歡迎頻道已設為 {channel}。",
+      "zh-CN": "欢迎频道已设为 {channel}。",
+      "en-US": "Welcome channel set to {channel}."
     },
     "error_perm_manage_msg": {
       "zh-TW": " 你沒有刪除訊息的權限",
@@ -1431,20 +1329,10 @@
       "zh-CN": "此频道没有可导出的消息。",
       "en-US": "There are no messages to export in this channel."
     },
-    "export_done_public": {
-      "zh-TW": " **聊天紀錄導出完成！**\n 來源頻道：{channel}\n 訊息數量：{count} 則",
-      "zh-CN": " **聊天记录导出完成！**\n 来源频道：{channel}\n 消息数量：{count} 条",
-      "en-US": " **Export Complete!**\n Channel: {channel}\n Messages: {count}"
-    },
     "export_done_private": {
       "zh-TW": " 檔案已成功發送到頻道中！",
       "zh-CN": " 档案已成功发送到频道中！",
       "en-US": " File successfully sent to the channel!"
-    },
-    "export_perm_error": {
-      "zh-TW": " 權限不足：機器人無法在這個頻道發送公開訊息。",
-      "zh-CN": " 权限不足：机器人无法在这个频道发送公开消息。",
-      "en-US": " Permission Denied: Bot cannot send public messages here."
     },
     "honeypot_warning": {
       "zh-TW": " **觸發蜜罐警告！**\n 使用者 {user} 發送了違規訊息\n 內容：`{content}`",
@@ -1495,21 +1383,6 @@
       "zh-TW": "(使用者發送了貼圖)",
       "zh-CN": "(用户发送了贴图)",
       "en-US": "(User sent a sticker)"
-    },
-    "welcome_title": {
-      "zh-TW": " 歡迎加入！",
-      "zh-CN": " 欢迎加入！",
-      "en-US": " Welcome!"
-    },
-    "welcome_desc": {
-      "zh-TW": "歡迎 {user} 加入 **{guild}**！\n{msg}\n\n你是第 **{count}** 個加入的成員！",
-      "zh-CN": "欢迎 {user} 加入 **{guild}**！\n{msg}\n\n你是第 **{count}** 个加入的成员！",
-      "en-US": "Welcome {user} to **{guild}**!\n{msg}\n\nYou are the **{count}**th member!"
-    },
-    "welcome_content": {
-      "zh-TW": "歡迎 {user} ",
-      "zh-CN": "欢迎 {user} ",
-      "en-US": "Welcome {user} "
     },
     "count_channel_name": {
       "zh-TW": "人數-{count}",
@@ -1606,11 +1479,6 @@
       "zh-CN": " 正在聆听并转录语音，请稍候...",
       "en-US": " Listening and transcribing, please wait..."
     },
-    "stt_no_voice": {
-      "zh-TW": " 請**回覆**一則語音訊息或音訊檔案，並 @我。",
-      "zh-CN": " 请**回复**一则语音消息或音频文件，并 @我。",
-      "en-US": " Please **reply** to a voice message or audio file and @mention me."
-    },
     "stt_result_title": {
       "zh-TW": " 語音轉文字結果",
       "zh-CN": " 语音转文字结果",
@@ -1706,11 +1574,6 @@
       "zh-CN": " 表单已提交！",
       "en-US": " Form submitted!"
     },
-    "panel_hidden_msg_title": {
-      "zh-TW": " 隱藏訊息",
-      "zh-CN": " 隐藏消息",
-      "en-US": " Hidden Message"
-    },
     "panel_no_changes": {
       "zh-TW": "沒有變化。",
       "zh-CN": "没有变化。",
@@ -1746,11 +1609,6 @@
       "zh-CN": " 您已经拥有该身份组，无需重复申请。",
       "en-US": " You already have this role."
     },
-    "verify_log_title": {
-      "zh-TW": " 新的申請提交",
-      "zh-CN": " 新的申请提交",
-      "en-US": " New Submission"
-    },
     "verify_log_desc": {
       "zh-TW": " 提交者：{user}\n 時間：{time}\n\n**內容：**\n```\n{content}\n```",
       "zh-CN": " 提交者：{user}\n 时间：{time}\n\n**内容：**\n```\n{content}\n```",
@@ -1766,30 +1624,10 @@
       "zh-CN": " **已拒绝** (操作者: {admin})",
       "en-US": " **Denied** (By: {admin})"
     },
-    "verify_notify_approved": {
-      "zh-TW": " 恭喜！您的申請已通過，已獲得身分組：{role}",
-      "zh-CN": " 恭喜！您的申请已通过，已获得身份组：{role}",
-      "en-US": " Congratulations! Your application is approved. Role added: {role}"
-    },
-    "verify_notify_denied": {
-      "zh-TW": " 很抱歉，您的申請未通過。",
-      "zh-CN": " 很抱歉，您的申请未通过。",
-      "en-US": " Sorry, your application was denied."
-    },
     "verify_role_error": {
       "zh-TW": " 給予身分組失敗，請檢查機器人權限。",
       "zh-CN": " 给予身份组失败，请检查机器人权限。",
       "en-US": " Failed to add role. Check bot permissions."
-    },
-    "panel_btn_added": {
-      "zh-TW": " 已新增按鈕，請繼續編輯或發布。",
-      "zh-CN": " 已新增按钮，请继续编辑或发布。",
-      "en-US": " Button added."
-    },
-    "error_url": {
-      "zh-TW": " 圖片網址無效",
-      "zh-CN": " 图片网址无效",
-      "en-US": " Invalid URL"
     },
     "log_title_form": {
       "zh-TW": " 新的表單回報",
@@ -2128,4 +1966,3 @@
     }
   }
 }
-

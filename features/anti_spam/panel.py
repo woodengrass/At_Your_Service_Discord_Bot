@@ -1,11 +1,16 @@
 import discord
 
+from core.guild_setting_definitions import (
+    ANTI_SPAM_ALLOWED_CHANNEL_IDS,
+    ANTI_SPAM_ENABLED,
+    ANTI_SPAM_MULTI_CHANNEL,
+    ANTI_SPAM_SAME_CHANNEL,
+)
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
 from core.ui_navigation import BackCallback
-
-ALLOWED_CHANNEL_IDS_KEY = "allowed_channel_ids"
+from core.ui_setting_toggle import SettingToggleButton, TogglePanelUpdate
 
 
 class AntiSpamAllowedChannelSelect(discord.ui.ChannelSelect):
@@ -24,13 +29,8 @@ class AntiSpamAllowedChannelSelect(discord.ui.ChannelSelect):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        channel_ids = [str(channel.id) for channel in self.values]
-        await GuildSettings.set_module_config(
-            self.guild_id,
-            "anti_spam",
-            ALLOWED_CHANNEL_IDS_KEY,
-            channel_ids,
-        )
+        channel_ids = tuple(channel.id for channel in self.values)
+        await GuildSettings.set(self.guild_id, ANTI_SPAM_ALLOWED_CHANNEL_IDS, channel_ids)
         self.parent_view.update_buttons()
         await interaction.response.edit_message(
             content=None,
@@ -76,7 +76,7 @@ class AntiSpamAllowedChannelView(discord.ui.View):
         """
         清空目前伺服器的防洗版允許頻道設定。
         """
-        await GuildSettings.set_module_config(self.guild_id, "anti_spam", ALLOWED_CHANNEL_IDS_KEY, [])
+        await GuildSettings.set(self.guild_id, ANTI_SPAM_ALLOWED_CHANNEL_IDS, ())
         self.parent_view.update_buttons()
         await interaction.response.edit_message(
             content=None,
@@ -115,27 +115,16 @@ class AntiSpamToggleView(discord.ui.View):
         依目前設定重建切換按鈕與允許頻道管理入口。
         """
         self.clear_items()
-        config = GuildSettings.get_module_config(self.guild_id, "anti_spam")
-        master_enabled = config.get("enabled", True)
-        multi_channel_enabled = config.get("enable_multi_channel", True)
-        same_channel_enabled = config.get("enable_same_channel", True)
-
-        self.add_item(self._create_toggle_button("master", master_enabled))
-        self.add_item(self._create_toggle_button("multi", multi_channel_enabled))
-        self.add_item(self._create_toggle_button("single", same_channel_enabled))
+        for custom_id, setting, label_key in (
+            ("master", ANTI_SPAM_ENABLED, "ui.spam_master"),
+            ("multi", ANTI_SPAM_MULTI_CHANNEL, "ui.spam_multi"),
+            ("single", ANTI_SPAM_SAME_CHANNEL, "ui.spam_single"),
+        ):
+            self.add_item(SettingToggleButton(
+                self.guild_id, setting, label_key, custom_id=custom_id, panel_update=self._update_toggle_panel,
+            ))
         self._add_allowed_channel_button()
         self._add_back_button()
-
-    def get_allowed_channel_ids(self) -> list[str]:
-        """
-        取得目前設定的防洗版允許頻道 ID。
-
-        Returns:
-            list[str]，已設定的頻道 ID 字串
-        """
-        config = GuildSettings.get_module_config(self.guild_id, "anti_spam")
-        allowed_channel_ids = config.get(ALLOWED_CHANNEL_IDS_KEY, [])
-        return [str(channel_id) for channel_id in allowed_channel_ids]
 
     def get_embed(self, guild: discord.Guild | None = None) -> discord.Embed:
         """
@@ -179,56 +168,19 @@ class AntiSpamToggleView(discord.ui.View):
         Returns:
             頻道列表文字；若未設定則回傳多語系空狀態文字
         """
-        allowed_channel_ids = self.get_allowed_channel_ids()
+        allowed_channel_ids = GuildSettings.get(self.guild_id, ANTI_SPAM_ALLOWED_CHANNEL_IDS)
         if not allowed_channel_ids:
             return i18n.get_text("ui.spam_allowed_channel_none", self.guild_id)
 
         channel_lines = []
         for channel_id in allowed_channel_ids:
-            channel = guild.get_channel(int(channel_id)) if guild else None
+            channel = guild.get_channel(channel_id) if guild else None
             channel_lines.append(channel.mention if channel else f"`{channel_id}`")
         return "\n".join(channel_lines)
 
-    def _create_toggle_button(self, config_key: str, current_state: bool) -> discord.ui.Button:
-        """
-        建立單一切換按鈕。
-
-        Args:
-            config_key: 對應的開關識別字串（master/multi/single）
-            current_state: 目前的開關狀態
-
-        Returns:
-            設定好樣式與回呼的按鈕元件
-        """
-        style = discord.ButtonStyle.success if current_state else discord.ButtonStyle.danger
-        state_key = "ui.state_on" if current_state else "ui.state_off"
-        state_text = i18n.get_text(state_key, self.guild_id)
-
-        if config_key == "master":
-            label_key = "ui.spam_master"
-        elif config_key == "multi":
-            label_key = "ui.spam_multi"
-        else:
-            label_key = "ui.spam_single"
-
-        label = f"{i18n.get_text(label_key, self.guild_id)}: {state_text}"
-        button = discord.ui.Button(label=label, style=style, custom_id=config_key)
-
-        async def callback(interaction: discord.Interaction) -> None:
-            new_state = not current_state
-            db_key_map = {"master": "enabled", "multi": "enable_multi_channel", "single": "enable_same_channel"}
-            await GuildSettings.set_module_config(self.guild_id, "anti_spam", db_key_map[config_key], new_state)
-            self.update_buttons()
-            await interaction.response.edit_message(embed=self.get_embed(interaction.guild), view=self)
-            feature = i18n.get_text(label_key, self.guild_id)
-            status = i18n.get_text("ui.state_on" if new_state else "ui.state_off", self.guild_id)
-            await interaction.followup.send(
-                i18n.get_text("messages.setting_status_updated", self.guild_id, feature=feature, status=status),
-                ephemeral=True,
-            )
-
-        button.callback = callback
-        return button
+    def _update_toggle_panel(self, interaction: discord.Interaction) -> TogglePanelUpdate:
+        self.update_buttons()
+        return {"view": self, "embed": self.get_embed(interaction.guild)}
 
     def _add_allowed_channel_button(self) -> None:
         allowed_button = discord.ui.Button(

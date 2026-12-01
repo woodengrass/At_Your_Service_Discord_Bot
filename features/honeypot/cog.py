@@ -4,8 +4,10 @@ import discord
 from discord.ext import commands, tasks
 
 from core.audit_log_repository import add_log_entry
+from core.guild_setting_definitions import HONEYPOT_CHANNEL_ID, LOG_CHANNEL_ID
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
+from features.honeypot.service import HoneypotHistory, register_history, unregister_history
 
 logger = logging.getLogger(__name__)
 
@@ -18,30 +20,18 @@ class HoneypotMonitor(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.user_messages: dict[tuple[int, int], set[str]] = {}  # {(guild_id, user_id): set(message_content)}
+        self.user_messages: HoneypotHistory = {}
         self.cleanup_task.start()
+
+    async def cog_load(self) -> None:
+        register_history(self.bot, self.user_messages)
 
     def cog_unload(self) -> None:
         """
         卸載 Cog 時停止清理背景任務。
         """
         self.cleanup_task.cancel()
-
-    def get_all_banned_texts(self, guild_id: int) -> list[str]:
-        """
-        取得指定伺服器目前已記錄的所有違規訊息內容。
-
-        Args:
-            guild_id: 伺服器 ID
-
-        Returns:
-            list of str，該伺服器所有被記錄的違規訊息內容
-        """
-        all_texts = set()
-        for (tracked_guild_id, _user_id), texts in self.user_messages.items():
-            if tracked_guild_id == guild_id:
-                all_texts.update(texts)
-        return list(all_texts)
+        unregister_history(self.bot)
 
     @tasks.loop(hours=12)
     async def cleanup_task(self) -> None:
@@ -75,16 +65,12 @@ class HoneypotMonitor(commands.Cog):
 
         guild_id = message.guild.id
 
-        honeypot_config = GuildSettings.get_module_config(guild_id, "honeypot")
-        honeypot_id_str = honeypot_config.get("channel_id")
-
-        if not honeypot_id_str:
+        honeypot_id = GuildSettings.get(guild_id, HONEYPOT_CHANNEL_ID)
+        if not honeypot_id:
             return
 
-        honeypot_id = int(honeypot_id_str)
-
-        announcement_id = GuildSettings.get_log_channel(guild_id)
-        if str(message.author.id) in GuildSettings.get_whitelist(guild_id):
+        announcement_id = GuildSettings.get(guild_id, LOG_CHANNEL_ID)
+        if GuildSettings.is_protection_exempt(guild_id, message.author.id):
             return
 
         bot_member = message.guild.me
@@ -103,7 +89,7 @@ class HoneypotMonitor(commands.Cog):
                 logger.error(f"刪除蜜罐訊息失敗：{e}", exc_info=True)
 
             if announcement_id:
-                await self._announce_violation(int(announcement_id), message.author, message.content, guild_id)
+                await self._announce_violation(announcement_id, message.author, message.content, guild_id)
 
             if (
                 bot_member.guild_permissions.ban_members
@@ -124,7 +110,7 @@ class HoneypotMonitor(commands.Cog):
                 logger.error(f"刪除重複違規訊息失敗：{e}", exc_info=True)
 
             if announcement_id:
-                await self._announce_violation(int(announcement_id), message.author, message.content, guild_id)
+                await self._announce_violation(announcement_id, message.author, message.content, guild_id)
 
             if (
                 bot_member.guild_permissions.ban_members
@@ -169,4 +155,3 @@ class HoneypotMonitor(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(HoneypotMonitor(bot))
-

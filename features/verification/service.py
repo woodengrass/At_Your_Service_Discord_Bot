@@ -2,8 +2,11 @@
 import datetime
 import logging
 import re
+from collections.abc import Awaitable, Callable
 
 import discord
+
+from core.compensations import Compensations
 
 logger = logging.getLogger(__name__)
 
@@ -89,54 +92,6 @@ def _copy_overwrite(overwrite: discord.PermissionOverwrite | None) -> discord.Pe
     return discord.PermissionOverwrite.from_pair(allow, deny)
 
 
-async def _rollback_lockdown(
-    guild: discord.Guild,
-    verified_role: discord.Role,
-    granted_members: list[discord.Member],
-    channel_snapshots: list[
-        tuple[discord.TextChannel, discord.PermissionOverwrite | None, discord.PermissionOverwrite | None]
-    ],
-) -> int:
-    """
-    回復本次驗證系統啟用流程已完成的身分組與頻道權限變更。
-
-    Args:
-        guild: Discord 伺服器
-        verified_role: 本次授予的已驗證身分組
-        granted_members: 本次成功授予身分組的成員
-        channel_snapshots: 本次修改過的頻道及修改前權限快照
-
-    Returns:
-        回復失敗的操作數量
-    """
-    failure_count = 0
-    for channel, everyone_overwrite, verified_overwrite in reversed(channel_snapshots):
-        overwrite_targets = (
-            (guild.default_role, everyone_overwrite),
-            (verified_role, verified_overwrite),
-        )
-        for target, overwrite in overwrite_targets:
-            try:
-                await channel.set_permissions(target, overwrite=overwrite)
-            except Exception as error:
-                failure_count += 1
-                logger.error(
-                    f"回復驗證頻道權限失敗（頻道 ID={channel.id}，目標 ID={target.id}）：{error}",
-                    exc_info=True,
-                )
-        await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
-
-    for member in reversed(granted_members):
-        try:
-            await member.remove_roles(verified_role, reason="驗證系統啟用失敗，回復本次變更")
-        except Exception as error:
-            failure_count += 1
-            logger.error(f"回復既有成員身分組失敗（成員 ID={member.id}）：{error}", exc_info=True)
-        await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
-
-    return failure_count
-
-
 def _has_higher_or_equal_authority(member: discord.Member, bot_member: discord.Member) -> bool:
     """
     判斷成員是否為管理員，或身分組位置與機器人相同／更高，這種成員機器人本來就無法異動其身分組，
@@ -157,6 +112,8 @@ async def lockdown_and_grandfather(
     restricted_role: discord.Role,
     verified_role: discord.Role,
     honeypot_channel_id: int | None = None,
+    *,
+    save_enabled: Callable[[], Awaitable[None]],
 ) -> dict[str, int | bool]:
     """
     啟用驗證系統時執行的一次性批次操作：
@@ -171,6 +128,7 @@ async def lockdown_and_grandfather(
         restricted_role: 待驗證身分組
         verified_role: 已驗證身分組
         honeypot_channel_id: 蜜罐頻道 ID；尚未設定蜜罐功能時為 None
+        save_enabled: 保存啟用狀態；若失敗，回復本次 Discord 變更
 
     Returns:
         包含成功狀態、完成數量、略過人數、失敗數量與回復失敗數量的結果
@@ -208,70 +166,79 @@ async def lockdown_and_grandfather(
             "rollback_failure_count": 0,
         }
 
-    granted_members: list[discord.Member] = []
+    undo = Compensations(logger)
+    member_count = 0
     skipped_member_count = 0
-    for member in guild.members:
-        if member.bot or verified_role in member.roles:
-            continue
-        if _has_higher_or_equal_authority(member, bot_member):
-            skipped_member_count += 1
-            continue
-        try:
+    channel_count = 0
+    save_task = None
+    try:
+        for member in guild.members:
+            if member.bot or verified_role in member.roles:
+                continue
+            if _has_higher_or_equal_authority(member, bot_member):
+                skipped_member_count += 1
+                continue
             await member.add_roles(verified_role, reason="驗證系統啟用：既有成員自動放行")
-            granted_members.append(member)
-        except Exception as error:
-            logger.error(f"授予既有成員已驗證身分組失敗（成員 ID={member.id}）：{error}", exc_info=True)
-            rollback_failure_count = await _rollback_lockdown(guild, verified_role, granted_members, [])
-            return {
-                "success": False,
-                "member_count": len(granted_members),
-                "skipped_member_count": skipped_member_count,
-                "channel_count": 0,
-                "failure_count": 1,
-                "rollback_failure_count": rollback_failure_count,
-            }
-        await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
+            member_count += 1
+            undo.defer("回復身分組時等待失敗", asyncio.sleep, LOCKDOWN_API_DELAY_SECONDS)
+            undo.defer(
+                f"回復既有成員身分組失敗（成員 ID={member.id}）", member.remove_roles,
+                verified_role, reason="驗證系統啟用失敗，回復本次變更",
+            )
+            await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
 
-    channel_snapshots: list[
-        tuple[discord.TextChannel, discord.PermissionOverwrite | None, discord.PermissionOverwrite | None]
-    ] = []
-    for channel in lockable_channels:
-        everyone_snapshot = _copy_overwrite(channel.overwrites.get(guild.default_role))
-        verified_snapshot = _copy_overwrite(channel.overwrites.get(verified_role))
-        channel_snapshots.append((channel, everyone_snapshot, verified_snapshot))
-        try:
+        for channel in lockable_channels:
+            everyone_snapshot = _copy_overwrite(channel.overwrites.get(guild.default_role))
+            verified_snapshot = _copy_overwrite(channel.overwrites.get(verified_role))
+            undo.defer("回復頻道權限時等待失敗", asyncio.sleep, LOCKDOWN_API_DELAY_SECONDS)
             # 先讀出頻道原本的 overwrite 再修改單一欄位，避免覆蓋掉既有的 view_channel 等其他設定
             everyone_overwrite = channel.overwrites_for(guild.default_role)
             everyone_overwrite.send_messages = False
             await channel.set_permissions(guild.default_role, overwrite=everyone_overwrite)
+            undo.defer(
+                f"回復 @everyone 驗證頻道權限失敗（頻道 ID={channel.id}）",
+                channel.set_permissions, guild.default_role, overwrite=everyone_snapshot,
+            )
 
             verified_overwrite = channel.overwrites_for(verified_role)
             verified_overwrite.send_messages = True
             await channel.set_permissions(verified_role, overwrite=verified_overwrite)
-
-        except Exception as error:
-            logger.error(f"鎖定頻道發言權限失敗（頻道 ID={channel.id}）：{error}", exc_info=True)
-            rollback_failure_count = await _rollback_lockdown(
-                guild, verified_role, granted_members, channel_snapshots
+            undo.defer(
+                f"回復已驗證身分組頻道權限失敗（頻道 ID={channel.id}）",
+                channel.set_permissions, verified_role, overwrite=verified_snapshot,
             )
-            return {
-                "success": False,
-                "member_count": len(granted_members),
-                "skipped_member_count": skipped_member_count,
-                "channel_count": len(channel_snapshots) - 1,
-                "failure_count": 1,
-                "rollback_failure_count": rollback_failure_count,
-            }
-        await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
+            channel_count += 1
+            await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
+
+        save_task = asyncio.ensure_future(save_enabled())
+        await asyncio.shield(save_task)
+    except (Exception, asyncio.CancelledError) as error:
+        if isinstance(error, asyncio.CancelledError) and save_task is not None:
+            # A cancelled waiter does not tell us whether SQLite committed.
+            try:
+                await save_task
+            except Exception:
+                logger.exception("無法儲存驗證系統狀態（伺服器 ID=%s）", guild.id)
+            else:
+                raise
+        logger.exception("驗證系統啟用失敗（伺服器 ID=%s）", guild.id)
+        rollback_failure_count = await undo.rollback()
+        if isinstance(error, asyncio.CancelledError):
+            raise
+        return {
+            "success": False,
+            "member_count": member_count,
+            "skipped_member_count": skipped_member_count,
+            "channel_count": channel_count,
+            "failure_count": 1,
+            "rollback_failure_count": rollback_failure_count,
+        }
 
     return {
         "success": True,
-        "member_count": len(granted_members),
+        "member_count": member_count,
         "skipped_member_count": skipped_member_count,
-        "channel_count": len(channel_snapshots),
+        "channel_count": channel_count,
         "failure_count": 0,
         "rollback_failure_count": 0,
     }
-
-
-

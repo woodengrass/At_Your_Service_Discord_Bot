@@ -5,6 +5,7 @@ from discord import app_commands
 from discord.app_commands import locale_str
 
 from core.file_io import load_json
+from core.guild_setting_definitions import LANGUAGE
 from core.guild_settings import GuildSettings
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ class I18n(app_commands.Translator):
             guild_id: 伺服器 ID
             lang: 語言代碼
         """
-        await GuildSettings.set_language(guild_id, lang)
+        await GuildSettings.set(guild_id, LANGUAGE, lang)
 
     def get_lang(self, guild_id: int) -> str:
         """
@@ -49,7 +50,7 @@ class I18n(app_commands.Translator):
         Returns:
             語言代碼字串
         """
-        return GuildSettings.get_language(guild_id)
+        return GuildSettings.get(guild_id, LANGUAGE)
 
     def get_text(self, key: str, guild_id: int, **kwargs: object) -> str:
         """
@@ -119,4 +120,3 @@ class I18n(app_commands.Translator):
 
 
 i18n = I18n()
-

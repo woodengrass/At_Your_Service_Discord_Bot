@@ -1,6 +1,9 @@
+import asyncio
 import logging
 import os
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiosqlite
@@ -27,17 +30,16 @@ def resolve_db_path(configured_path: str | None) -> Path:
     return database_path.resolve()
 
 
-DB_PATH = resolve_db_path(os.getenv("BOT_DB_PATH"))
-
 _connection: aiosqlite.Connection | None = None
+_operation_lock = asyncio.Lock()
 
 
 async def init_db() -> None:
     """
     初始化資料庫連線並建立所需的資料表，機器人啟動時只需呼叫一次。
     """
-    global _connection
-    database_path = Path(DB_PATH)
+    global _connection, _operation_lock
+    database_path = resolve_db_path(os.getenv("BOT_DB_PATH"))
     database_path.parent.mkdir(parents=True, exist_ok=True)
     logger.info("使用資料庫路徑：%s", database_path.resolve())
     _connection = await aiosqlite.connect(str(database_path))
@@ -171,6 +173,7 @@ async def init_db() -> None:
     )
 
     await _connection.commit()
+    _operation_lock = asyncio.Lock()
 
 
 _SQL_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -202,19 +205,25 @@ async def _add_column_if_missing(table: str, column: str, column_type: str) -> N
         await _connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
 
 
-def get_db() -> aiosqlite.Connection:
-    """
-    取得目前的資料庫連線，需先呼叫過 init_db()。
+@asynccontextmanager
+async def database_operation(*, write: bool = False) -> AsyncIterator[aiosqlite.Connection]:
+    """Give one operation exclusive use of the connection until its work is settled."""
+    async with _operation_lock:
+        db = _connection
+        if db is None:
+            raise RuntimeError("資料庫尚未初始化，請先呼叫 init_db()")
+        if not write:
+            yield db
+            return
 
-    Returns:
-        已建立的 aiosqlite 連線
-
-    Raises:
-        RuntimeError: 若尚未呼叫 init_db() 初始化連線
-    """
-    if _connection is None:
-        raise RuntimeError("資料庫尚未初始化，請先呼叫 init_db()")
-    return _connection
+        try:
+            # Reserve the writer before the first read in a read-modify-write operation.
+            await db.execute("BEGIN IMMEDIATE")
+            yield db
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            raise
 
 
 async def close_db() -> None:
@@ -222,6 +231,7 @@ async def close_db() -> None:
     關閉資料庫連線，機器人結束時呼叫。
     """
     global _connection
-    if _connection is not None:
-        await _connection.close()
-        _connection = None
+    async with _operation_lock:
+        if _connection is not None:
+            await _connection.close()
+            _connection = None

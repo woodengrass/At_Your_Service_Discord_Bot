@@ -1,8 +1,16 @@
 ﻿import discord
 
+from core.guild_setting_definitions import (
+    WELCOME_AVATAR,
+    WELCOME_CHANNEL_ID,
+    WELCOME_DESCRIPTION,
+    WELCOME_FOOTER,
+    WELCOME_TITLE,
+)
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
+from core.ui_setting_toggle import SettingToggleButton, TogglePanelUpdate
 
 
 # ==============================================================================
@@ -19,13 +27,10 @@ class WelcomeModal(discord.ui.Modal):
         self.guild_id = guild_id
         self.parent_view = parent_view  # 用於提交後刷新面板
 
-        # 讀取現有設定
-        config = GuildSettings.get_module_config(guild_id, "welcome")
-
         self.title_input = discord.ui.TextInput(
             label=i18n.get_text("ui.input_welcome_title", guild_id)[:45],
             placeholder=i18n.get_text("ui.welcome_title", guild_id),
-            default=config.get("title", ""),
+            default=GuildSettings.get(guild_id, WELCOME_TITLE),
             required=False, max_length=256
         )
         self.add_item(self.title_input)
@@ -34,7 +39,7 @@ class WelcomeModal(discord.ui.Modal):
             label=i18n.get_text("ui.input_welcome_desc", guild_id)[:45],
             style=discord.TextStyle.paragraph,
             placeholder=i18n.get_text("ui.welcome_desc", guild_id),
-            default=config.get("desc", config.get("message", "")),
+            default=GuildSettings.get(guild_id, WELCOME_DESCRIPTION),
             required=True, max_length=2000
         )
         self.add_item(self.desc_input)
@@ -42,21 +47,21 @@ class WelcomeModal(discord.ui.Modal):
         self.footer_input = discord.ui.TextInput(
             label=i18n.get_text("ui.input_welcome_footer", guild_id)[:45],
             placeholder=i18n.get_text("ui.welcome_footer", guild_id),
-            default=config.get("footer", ""),
+            default=GuildSettings.get(guild_id, WELCOME_FOOTER),
             required=False, max_length=1024
         )
         self.add_item(self.footer_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         # 儲存歡迎訊息設定
-        await GuildSettings.set_module_config(self.guild_id, "welcome", "title", self.title_input.value.strip())
-        await GuildSettings.set_module_config(self.guild_id, "welcome", "desc", self.desc_input.value.strip())
-        await GuildSettings.set_module_config(self.guild_id, "welcome", "footer", self.footer_input.value.strip())
+        await GuildSettings.set(self.guild_id, WELCOME_TITLE, self.title_input.value.strip())
+        await GuildSettings.set(self.guild_id, WELCOME_DESCRIPTION, self.desc_input.value.strip())
+        await GuildSettings.set(self.guild_id, WELCOME_FOOTER, self.footer_input.value.strip())
 
         # 提交後直接原地編輯原始訊息，刷新 Embed 預覽
         await interaction.response.edit_message(embed=self.parent_view.get_embed(), view=self.parent_view)
         await interaction.followup.send(
-            i18n.get_text("messages.set_welcome_success", self.guild_id), ephemeral=True
+            i18n.get_text("messages.welcome_content_saved", self.guild_id), ephemeral=True
         )
 
 
@@ -79,12 +84,13 @@ class WelcomeChannelSelect(discord.ui.ChannelSelect):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         channel_id = self.values[0].id
-        await GuildSettings.set_module_config(self.guild_id, "welcome", "channel_id", str(channel_id))
+        await GuildSettings.set(self.guild_id, WELCOME_CHANNEL_ID, channel_id)
 
         # 選擇完成後回到主面板並刷新 Embed
         await interaction.response.edit_message(content=None, embed=self.parent_view.get_embed(), view=self.parent_view)
         await interaction.followup.send(
-            i18n.get_text("messages.set_welcome_success", self.guild_id), ephemeral=True
+            i18n.get_text("messages.welcome_channel_saved", self.guild_id, channel=f"<#{channel_id}>"),
+            ephemeral=True,
         )
 
 
@@ -121,7 +127,11 @@ class WelcomeSettingView(discord.ui.View):
         super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
         self.guild_id = guild_id
         self.add_item(self._create_select())
-        self.add_item(self._create_avatar_toggle())
+        self.add_item(SettingToggleButton(
+            guild_id, WELCOME_AVATAR, "ui.toggle_welcome_avatar",
+            panel_update=self._updated_panel,
+            confirmation_key="messages.welcome_avatar_state",
+        ))
 
     def _create_select(self) -> discord.ui.Select:
         """
@@ -140,28 +150,9 @@ class WelcomeSettingView(discord.ui.View):
         select.callback = self._handle_select
         return select
 
-    def _create_avatar_toggle(self) -> discord.ui.Button:
-        """建立顯示頭像的單一切換按鈕。"""
-        config = GuildSettings.get_module_config(self.guild_id, "welcome")
-        current_state = config.get("avatar", True)
-        state_text = i18n.get_text("ui.state_on" if current_state else "ui.state_off", self.guild_id)
-        button = discord.ui.Button(
-            label=f"{i18n.get_text('ui.toggle_welcome_avatar', self.guild_id)}: {state_text}",
-            style=discord.ButtonStyle.success if current_state else discord.ButtonStyle.danger,
-        )
-        button.callback = self._toggle_avatar
-        return button
-
-    async def _toggle_avatar(self, interaction: discord.Interaction) -> None:
-        """切換歡迎訊息是否顯示使用者頭像。"""
-        config = GuildSettings.get_module_config(self.guild_id, "welcome")
-        new_state = not config.get("avatar", True)
-        await GuildSettings.set_module_config(self.guild_id, "welcome", "avatar", new_state)
+    def _updated_panel(self, _interaction: discord.Interaction) -> TogglePanelUpdate:
         updated_view = WelcomeSettingView(self.guild_id)
-        await interaction.response.edit_message(embed=updated_view.get_embed(), view=updated_view)
-        await interaction.followup.send(
-            i18n.get_text("messages.set_welcome_success", self.guild_id), ephemeral=True
-        )
+        return {"view": updated_view, "embed": updated_view.get_embed()}
 
     def get_embed(self) -> discord.Embed:
         """
@@ -176,11 +167,10 @@ class WelcomeSettingView(discord.ui.View):
             color=discord.Color.brand_green()
         )
 
-        config = GuildSettings.get_module_config(self.guild_id, "welcome")
-        channel_id = config.get("channel_id")
+        channel_id = GuildSettings.get(self.guild_id, WELCOME_CHANNEL_ID)
         channel_text = f"<#{channel_id}>" if channel_id else i18n.get_text("messages.channel_not_set", self.guild_id)
 
-        is_avatar_on = config.get("avatar", True)
+        is_avatar_on = GuildSettings.get(self.guild_id, WELCOME_AVATAR)
         avatar_text = i18n.get_text("messages.status_enabled" if is_avatar_on else "messages.status_disabled",
                                     self.guild_id)
 
@@ -200,4 +190,3 @@ class WelcomeSettingView(discord.ui.View):
 
         elif selected_value == "edit_msg":
             await interaction.response.send_modal(WelcomeModal(self.guild_id, self))
-

@@ -1,8 +1,10 @@
 import datetime
-import shutil
+import os
 import sqlite3
-import subprocess
+from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 from scripts import backup_databases
 
@@ -34,33 +36,25 @@ def _read_marker_value(path: Path) -> str:
     return row[0]
 
 
-def test_backup_one_database_creates_consistent_copy(tmp_path: Path, monkeypatch) -> None:
-    """
-    備份成功時，輸出檔案應包含與來源資料庫相同的資料。
-    """
+def test_backup_preserves_committed_rows_still_in_wal(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(backup_databases, "BACKUP_ROOT", tmp_path / "backups")
     source_path = tmp_path / "source.db"
-    _create_sqlite_db(source_path, "hello")
+    _create_sqlite_db(source_path, "before WAL")
     target = backup_databases.DatabaseTarget(name="test_db", source_path=source_path)
     backup_date = datetime.date(2026, 7, 13)
 
-    backup_path = backup_databases.backup_one_database(target, backup_date)
+    with closing(sqlite3.connect(source_path)) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("UPDATE marker SET value = 'committed in WAL'")
+        writer.commit()
+        with closing(sqlite3.connect(f"{source_path.as_uri()}?immutable=1", uri=True)) as main_file_only:
+            assert main_file_only.execute("SELECT value FROM marker").fetchone() == ("before WAL",)
 
-    assert backup_path == tmp_path / "backups" / "test_db" / "2026-07-13.db"
-    assert backup_path.exists()
-    assert _read_marker_value(backup_path) == "hello"
+        backup_path = backup_databases.backup_one_database(target, backup_date)
 
-
-def test_backup_one_database_missing_source_returns_none(tmp_path: Path, monkeypatch) -> None:
-    """
-    來源資料庫不存在時應跳過，回傳 None，不當成錯誤讓整個腳本失敗。
-    """
-    monkeypatch.setattr(backup_databases, "BACKUP_ROOT", tmp_path / "backups")
-    target = backup_databases.DatabaseTarget(name="missing_db", source_path=tmp_path / "does_not_exist.db")
-
-    result = backup_databases.backup_one_database(target, datetime.date(2026, 7, 13))
-
-    assert result is None
+        assert backup_path == tmp_path / "backups" / "test_db" / "2026-07-13.db"
+        assert _read_marker_value(backup_path) == "committed in WAL"
 
 
 def test_rotate_old_backups_keeps_recent_and_monthly(tmp_path: Path, monkeypatch) -> None:
@@ -87,66 +81,43 @@ def test_rotate_old_backups_keeps_recent_and_monthly(tmp_path: Path, monkeypatch
     assert old_but_first_of_month_file.exists()
 
 
-def test_sync_to_rclone_remote_skips_when_env_var_missing(monkeypatch) -> None:
-    """
-    未設定 rclone 遠端環境變數時，視為不需要同步，回傳 True 且不呼叫 subprocess。
-    """
-    monkeypatch.delenv(backup_databases.RCLONE_REMOTE_ENV_VAR, raising=False)
-    subprocess_called = False
+@pytest.mark.parametrize(
+    ("configured", "exit_code", "succeeded"),
+    [(False, 0, True), (True, None, False), (True, 0, True), (True, 1, False)],
+    ids=["unconfigured", "missing-executable", "copy-succeeds", "copy-fails"],
+)
+def test_rclone_copies_only_when_configured_and_reports_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: bool, exit_code: int | None, succeeded: bool,
+) -> None:
+    backup_root = tmp_path / "local backups"
+    remote = "gdrive:remote backups"
+    arguments = tmp_path / "rclone-args.txt"
+    monkeypatch.setattr(backup_databases, "BACKUP_ROOT", backup_root)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("RCLONE_ARGS_LOG", str(arguments))
+    if configured:
+        monkeypatch.setenv(backup_databases.RCLONE_REMOTE_ENV_VAR, remote)
+    else:
+        monkeypatch.delenv(backup_databases.RCLONE_REMOTE_ENV_VAR, raising=False)
+    if exit_code is not None:
+        if os.name == "nt":
+            executable = tmp_path / "rclone.cmd"
+            executable.write_text(
+                '@echo off\n:next\n'
+                f'if "%~1"=="" exit /b {exit_code}\n'
+                '>> "%RCLONE_ARGS_LOG%" echo(%~1\nshift\ngoto next\n'
+            )
+        else:
+            executable = tmp_path / "rclone"
+            executable.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "$RCLONE_ARGS_LOG"\nexit {exit_code}\n')
+            executable.chmod(0o755)
 
-    def fake_run(*args, **kwargs):
-        nonlocal subprocess_called
-        subprocess_called = True
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
-    assert backup_databases.sync_to_rclone_remote() is True
-    assert subprocess_called is False
-
-
-def test_sync_to_rclone_remote_fails_when_rclone_not_found(monkeypatch) -> None:
-    """
-    設定了遠端但機器上找不到 rclone 執行檔時應回傳 False，並記錄清楚的錯誤。
-    """
-    monkeypatch.setenv(backup_databases.RCLONE_REMOTE_ENV_VAR, "gdrive:test-remote")
-    monkeypatch.setattr(shutil, "which", lambda name: None)
-
-    assert backup_databases.sync_to_rclone_remote() is False
-
-
-def test_sync_to_rclone_remote_success(monkeypatch) -> None:
-    """
-    rclone 存在且執行成功時應回傳 True，並用 copy（非 sync）避免刪除雲端既有備份。
-    """
-    monkeypatch.setenv(backup_databases.RCLONE_REMOTE_ENV_VAR, "gdrive:test-remote")
-    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/rclone")
-    captured_command: list[str] = []
-
-    def fake_run(command, capture_output, text):
-        captured_command.extend(command)
-        return subprocess.CompletedProcess(command, returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
-    assert backup_databases.sync_to_rclone_remote() is True
-    assert "copy" in captured_command
-    assert "sync" not in captured_command
-    assert "gdrive:test-remote" in captured_command
-
-
-def test_sync_to_rclone_remote_reports_failure(monkeypatch) -> None:
-    """
-    rclone 指令執行失敗（非零 exit code）時應回傳 False。
-    """
-    monkeypatch.setenv(backup_databases.RCLONE_REMOTE_ENV_VAR, "gdrive:test-remote")
-    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/rclone")
-
-    def fake_run(command, capture_output, text):
-        return subprocess.CompletedProcess(command, returncode=1, stdout="", stderr="auth error")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
-    assert backup_databases.sync_to_rclone_remote() is False
+    assert backup_databases.sync_to_rclone_remote() is succeeded
+    if configured and exit_code is not None:
+        assert arguments.read_text().splitlines() == ["copy", str(backup_root), remote, "--checksum"]
+    else:
+        assert not arguments.exists()
 
 
 def test_main_backs_up_and_rotates_without_rclone(tmp_path: Path, monkeypatch) -> None:
@@ -161,6 +132,10 @@ def test_main_backs_up_and_rotates_without_rclone(tmp_path: Path, monkeypatch) -
 
     existing_db_path = tmp_path / "existing.db"
     _create_sqlite_db(existing_db_path, "present")
+    backup_directory = tmp_path / "backups" / "existing_db"
+    backup_directory.mkdir(parents=True)
+    expired = backup_directory / "2000-01-02.db"
+    expired.touch()
     monkeypatch.setattr(
         backup_databases,
         "DATABASE_TARGETS",
@@ -173,7 +148,8 @@ def test_main_backs_up_and_rotates_without_rclone(tmp_path: Path, monkeypatch) -
     exit_code = backup_databases.main()
 
     assert exit_code == 0
-    assert (tmp_path / "backups" / "existing_db" / f"{datetime.date.today().isoformat()}.db").exists()
+    assert _read_marker_value(backup_directory / f"{datetime.date.today().isoformat()}.db") == "present"
+    assert not expired.exists()
     assert not (tmp_path / "backups" / "missing_db").exists()
 
 

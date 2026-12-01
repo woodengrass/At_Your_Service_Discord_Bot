@@ -1316,10 +1316,15 @@
       "zh-CN": "处理时发生错误，请稍后再试。",
       "en-US": "An error occurred. Please try again later."
     },
-    "set_welcome_success": {
-      "zh-TW": " 已設定此頻道為歡迎頻道並儲存訊息：\n{msg}",
-      "zh-CN": " 已设定此频道为欢迎频道并储存消息：\n{msg}",
-      "en-US": " Welcome channel set. Message saved:\n{msg}"
+    "welcome_content_saved": {
+      "zh-TW": "歡迎訊息已儲存。",
+      "zh-CN": "欢迎消息已保存。",
+      "en-US": "Welcome message saved."
+    },
+    "welcome_channel_saved": {
+      "zh-TW": "歡迎頻道已設為 {channel}。",
+      "zh-CN": "欢迎频道已设为 {channel}。",
+      "en-US": "Welcome channel set to {channel}."
     },
     "error_perm_manage_msg": {
       "zh-TW": " 你沒有刪除訊息的權限",
@@ -2128,4 +2133,3 @@
     }
   }
 }
-

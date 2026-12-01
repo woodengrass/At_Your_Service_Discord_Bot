@@ -56,7 +56,7 @@ class WelcomeModal(discord.ui.Modal):
         # 提交後直接原地編輯原始訊息，刷新 Embed 預覽
         await interaction.response.edit_message(embed=self.parent_view.get_embed(), view=self.parent_view)
         await interaction.followup.send(
-            i18n.get_text("messages.set_welcome_success", self.guild_id), ephemeral=True
+            i18n.get_text("messages.welcome_content_saved", self.guild_id), ephemeral=True
         )
 
 
@@ -84,7 +84,8 @@ class WelcomeChannelSelect(discord.ui.ChannelSelect):
         # 選擇完成後回到主面板並刷新 Embed
         await interaction.response.edit_message(content=None, embed=self.parent_view.get_embed(), view=self.parent_view)
         await interaction.followup.send(
-            i18n.get_text("messages.set_welcome_success", self.guild_id), ephemeral=True
+            i18n.get_text("messages.welcome_channel_saved", self.guild_id, channel=f"<#{channel_id}>"),
+            ephemeral=True,
         )
 
 
@@ -159,8 +160,9 @@ class WelcomeSettingView(discord.ui.View):
         await GuildSettings.set_module_config(self.guild_id, "welcome", "avatar", new_state)
         updated_view = WelcomeSettingView(self.guild_id)
         await interaction.response.edit_message(embed=updated_view.get_embed(), view=updated_view)
+        state = i18n.get_text("ui.state_on" if new_state else "ui.state_off", self.guild_id)
         await interaction.followup.send(
-            i18n.get_text("messages.set_welcome_success", self.guild_id), ephemeral=True
+            i18n.get_text("messages.welcome_avatar_state", self.guild_id, state=state), ephemeral=True
         )
 
     def get_embed(self) -> discord.Embed:
@@ -200,4 +202,3 @@ class WelcomeSettingView(discord.ui.View):
 
         elif selected_value == "edit_msg":
             await interaction.response.send_modal(WelcomeModal(self.guild_id, self))
-

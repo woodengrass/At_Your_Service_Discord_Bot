@@ -3,7 +3,7 @@ import logging
 
 import aiosqlite
 
-from core.database import get_db
+from core.database import database_operation
 
 logger = logging.getLogger(__name__)
 
@@ -22,9 +22,9 @@ async def get_all_keywords() -> list[str]:
     Returns:
         list of str，所有關鍵字
     """
-    db = get_db()
-    async with db.execute("SELECT keyword FROM link_keywords") as cursor:
-        rows = await cursor.fetchall()
+    async with database_operation() as db:
+        async with db.execute("SELECT keyword FROM link_keywords") as cursor:
+            rows = await cursor.fetchall()
     return [row[0] for row in rows]
 
 
@@ -38,10 +38,9 @@ async def add_keyword(keyword: str) -> bool:
     Returns:
         True 表示成功新增；若已存在則回傳 False
     """
-    db = get_db()
     try:
-        await db.execute("INSERT INTO link_keywords (keyword) VALUES (?)", (keyword,))
-        await db.commit()
+        async with database_operation(write=True) as db:
+            await db.execute("INSERT INTO link_keywords (keyword) VALUES (?)", (keyword,))
         return True
     except aiosqlite.IntegrityError:
         return False
@@ -60,9 +59,8 @@ async def remove_keyword(keyword: str) -> bool:
     Returns:
         True 表示成功移除；若原本就不存在則回傳 False
     """
-    db = get_db()
-    cursor = await db.execute("DELETE FROM link_keywords WHERE keyword = ?", (keyword,))
-    await db.commit()
+    async with database_operation(write=True) as db:
+        cursor = await db.execute("DELETE FROM link_keywords WHERE keyword = ?", (keyword,))
     return cursor.rowcount > 0
 
 
@@ -70,17 +68,16 @@ async def seed_default_keywords_if_empty() -> None:
     """
     若資料表目前是空的，匯入預設的可疑關鍵字清單（僅執行一次）。
     """
-    db = get_db()
-    async with db.execute("SELECT COUNT(*) FROM link_keywords") as cursor:
-        row = await cursor.fetchone()
-    if row[0] > 0:
-        return
+    async with database_operation(write=True) as db:
+        async with db.execute("SELECT COUNT(*) FROM link_keywords") as cursor:
+            row = await cursor.fetchone()
+        if row[0] > 0:
+            return
 
-    await db.executemany(
-        "INSERT OR IGNORE INTO link_keywords (keyword) VALUES (?)",
-        [(keyword,) for keyword in DEFAULT_KEYWORDS]
-    )
-    await db.commit()
+        await db.executemany(
+            "INSERT OR IGNORE INTO link_keywords (keyword) VALUES (?)",
+            [(keyword,) for keyword in DEFAULT_KEYWORDS]
+        )
     print(f"[資訊] 已匯入 {len(DEFAULT_KEYWORDS)} 筆預設可疑關鍵字到資料庫。")
 
 
@@ -91,9 +88,9 @@ async def get_all_scam_hashes() -> list[tuple[str, str]]:
     Returns:
         list of (phash, label) tuple
     """
-    db = get_db()
-    async with db.execute("SELECT phash, label FROM scam_image_hashes") as cursor:
-        rows = await cursor.fetchall()
+    async with database_operation() as db:
+        async with db.execute("SELECT phash, label FROM scam_image_hashes") as cursor:
+            rows = await cursor.fetchall()
     return [(row[0], row[1]) for row in rows]
 
 
@@ -108,13 +105,12 @@ async def add_scam_hash(phash: str, label: str) -> bool:
     Returns:
         True 表示成功新增；若雜湊值已存在則回傳 False
     """
-    db = get_db()
     try:
-        await db.execute(
-            "INSERT INTO scam_image_hashes (phash, label, added_at) VALUES (?, ?, ?)",
-            (phash, label, datetime.datetime.now(datetime.timezone.utc).isoformat())
-        )
-        await db.commit()
+        async with database_operation(write=True) as db:
+            await db.execute(
+                "INSERT INTO scam_image_hashes (phash, label, added_at) VALUES (?, ?, ?)",
+                (phash, label, datetime.datetime.now(datetime.timezone.utc).isoformat())
+            )
         return True
     except aiosqlite.IntegrityError:
         return False
@@ -130,8 +126,6 @@ async def remove_scam_hash(phash: str) -> bool:
     Returns:
         True 表示成功移除；若原本就不存在則回傳 False
     """
-    db = get_db()
-    cursor = await db.execute("DELETE FROM scam_image_hashes WHERE phash = ?", (phash,))
-    await db.commit()
+    async with database_operation(write=True) as db:
+        cursor = await db.execute("DELETE FROM scam_image_hashes WHERE phash = ?", (phash,))
     return cursor.rowcount > 0
-

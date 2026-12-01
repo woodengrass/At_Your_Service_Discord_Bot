@@ -1,4 +1,4 @@
-﻿from core.database import get_db
+﻿from core.database import database_operation
 
 
 async def get_all_data() -> dict[str, dict]:
@@ -8,23 +8,23 @@ async def get_all_data() -> dict[str, dict]:
     Returns:
         dict，鍵為伺服器 ID 字串，值為包含 tickets 與 panels 兩個列表的 dict
     """
-    db = get_db()
     all_data: dict[str, dict] = {}
 
-    async with db.execute("SELECT guild_id, channel_id, message_id, reason FROM ticket_panels") as cursor:
-        async for guild_id, channel_id, message_id, reason in cursor:
-            guild_data = all_data.setdefault(str(guild_id), {"tickets": [], "panels": []})
-            guild_data["panels"].append({"channel_id": channel_id, "message_id": message_id, "reason": reason})
+    async with database_operation() as db:
+        async with db.execute("SELECT guild_id, channel_id, message_id, reason FROM ticket_panels") as cursor:
+            async for guild_id, channel_id, message_id, reason in cursor:
+                guild_data = all_data.setdefault(str(guild_id), {"tickets": [], "panels": []})
+                guild_data["panels"].append({"channel_id": channel_id, "message_id": message_id, "reason": reason})
 
-    async with db.execute(
-        "SELECT guild_id, channel_id, message_id, user_id, reason, active FROM tickets"
-    ) as cursor:
-        async for guild_id, channel_id, message_id, user_id, reason, active in cursor:
-            guild_data = all_data.setdefault(str(guild_id), {"tickets": [], "panels": []})
-            guild_data["tickets"].append({
-                "channel_id": channel_id, "message_id": message_id, "user_id": user_id,
-                "reason": reason, "active": bool(active)
-            })
+        async with db.execute(
+            "SELECT guild_id, channel_id, message_id, user_id, reason, active FROM tickets"
+        ) as cursor:
+            async for guild_id, channel_id, message_id, user_id, reason, active in cursor:
+                guild_data = all_data.setdefault(str(guild_id), {"tickets": [], "panels": []})
+                guild_data["tickets"].append({
+                    "channel_id": channel_id, "message_id": message_id, "user_id": user_id,
+                    "reason": reason, "active": bool(active)
+                })
 
     return all_data
 
@@ -37,23 +37,22 @@ async def add_ticket(guild_id: int, ticket: dict) -> None:
         guild_id: 伺服器 ID
         ticket: 客服單資料，需包含 channel_id、message_id、user_id、reason、active
     """
-    db = get_db()
-    await db.execute(
-        """
-        INSERT INTO tickets (guild_id, channel_id, message_id, user_id, reason, active)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (guild_id, channel_id) DO UPDATE SET
-            message_id = excluded.message_id,
-            user_id = excluded.user_id,
-            reason = excluded.reason,
-            active = excluded.active
-        """,
-        (
-            guild_id, ticket["channel_id"], ticket.get("message_id"), ticket["user_id"],
-            ticket.get("reason"), int(ticket.get("active", True))
+    async with database_operation(write=True) as db:
+        await db.execute(
+            """
+            INSERT INTO tickets (guild_id, channel_id, message_id, user_id, reason, active)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (guild_id, channel_id) DO UPDATE SET
+                message_id = excluded.message_id,
+                user_id = excluded.user_id,
+                reason = excluded.reason,
+                active = excluded.active
+            """,
+            (
+                guild_id, ticket["channel_id"], ticket.get("message_id"), ticket["user_id"],
+                ticket.get("reason"), int(ticket.get("active", True))
+            )
         )
-    )
-    await db.commit()
 
 
 async def remove_ticket(guild_id: int, channel_id: int) -> bool:
@@ -67,11 +66,10 @@ async def remove_ticket(guild_id: int, channel_id: int) -> bool:
     Returns:
         True 表示已移除資料
     """
-    db = get_db()
-    cursor = await db.execute(
-        "DELETE FROM tickets WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id)
-    )
-    await db.commit()
+    async with database_operation(write=True) as db:
+        cursor = await db.execute(
+            "DELETE FROM tickets WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id)
+        )
     return cursor.rowcount > 0
 
 
@@ -83,18 +81,17 @@ async def add_panel(guild_id: int, panel: dict) -> None:
         guild_id: 伺服器 ID
         panel: 面板資料，需包含 channel_id、message_id、reason
     """
-    db = get_db()
-    await db.execute(
-        """
-        INSERT INTO ticket_panels (guild_id, channel_id, message_id, reason)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT (guild_id, message_id) DO UPDATE SET
-            channel_id = excluded.channel_id,
-            reason = excluded.reason
-        """,
-        (guild_id, panel["channel_id"], panel["message_id"], panel.get("reason", ""))
-    )
-    await db.commit()
+    async with database_operation(write=True) as db:
+        await db.execute(
+            """
+            INSERT INTO ticket_panels (guild_id, channel_id, message_id, reason)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (guild_id, message_id) DO UPDATE SET
+                channel_id = excluded.channel_id,
+                reason = excluded.reason
+            """,
+            (guild_id, panel["channel_id"], panel["message_id"], panel.get("reason", ""))
+        )
 
 
 async def remove_panel(guild_id: int, message_id: int) -> bool:
@@ -108,11 +105,10 @@ async def remove_panel(guild_id: int, message_id: int) -> bool:
     Returns:
         True 表示已移除資料
     """
-    db = get_db()
-    cursor = await db.execute(
-        "DELETE FROM ticket_panels WHERE guild_id = ? AND message_id = ?", (guild_id, message_id)
-    )
-    await db.commit()
+    async with database_operation(write=True) as db:
+        cursor = await db.execute(
+            "DELETE FROM ticket_panels WHERE guild_id = ? AND message_id = ?", (guild_id, message_id)
+        )
     return cursor.rowcount > 0
 
 
@@ -126,10 +122,9 @@ async def remove_guild(guild_id: int) -> bool:
     Returns:
         True 表示有資料被移除
     """
-    db = get_db()
-    ticket_cursor = await db.execute("DELETE FROM tickets WHERE guild_id = ?", (guild_id,))
-    panel_cursor = await db.execute("DELETE FROM ticket_panels WHERE guild_id = ?", (guild_id,))
-    await db.commit()
+    async with database_operation(write=True) as db:
+        ticket_cursor = await db.execute("DELETE FROM tickets WHERE guild_id = ?", (guild_id,))
+        panel_cursor = await db.execute("DELETE FROM ticket_panels WHERE guild_id = ?", (guild_id,))
     return ticket_cursor.rowcount > 0 or panel_cursor.rowcount > 0
 
 
@@ -183,4 +178,3 @@ class TicketRepositoryCache:
 
 
 TicketStore = TicketRepositoryCache()
-

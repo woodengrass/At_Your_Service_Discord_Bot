@@ -1,6 +1,6 @@
 ﻿import json
 
-from core.database import get_db
+from core.database import database_operation
 
 
 async def get_all_data() -> dict:
@@ -10,16 +10,16 @@ async def get_all_data() -> dict:
     Returns:
         dict，格式為 {"panels": {message_id 字串: 面板設定 dict}}
     """
-    db = get_db()
     panels: dict[str, dict] = {}
-    async with db.execute("SELECT message_id, guild_id, channel_id, buttons_json FROM custom_panels") as cursor:
-        async for message_id, guild_id, channel_id, buttons_json in cursor:
-            panels[str(message_id)] = {
-                "guild_id": guild_id,
-                "channel_id": channel_id,
-                "message_id": message_id,
-                "buttons": json.loads(buttons_json)
-            }
+    async with database_operation() as db:
+        async with db.execute("SELECT message_id, guild_id, channel_id, buttons_json FROM custom_panels") as cursor:
+            async for message_id, guild_id, channel_id, buttons_json in cursor:
+                panels[str(message_id)] = {
+                    "guild_id": guild_id,
+                    "channel_id": channel_id,
+                    "message_id": message_id,
+                    "buttons": json.loads(buttons_json)
+                }
     return {"panels": panels}
 
 
@@ -31,22 +31,21 @@ async def set_panel(message_id: int, panel_config: dict) -> None:
         message_id: 面板訊息 ID
         panel_config: 面板設定，需包含 guild_id、buttons，可包含 channel_id
     """
-    db = get_db()
-    await db.execute(
-        """
-        INSERT INTO custom_panels (message_id, guild_id, channel_id, buttons_json)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT (message_id) DO UPDATE SET
-            guild_id = excluded.guild_id,
-            channel_id = excluded.channel_id,
-            buttons_json = excluded.buttons_json
-        """,
-        (
-            message_id, panel_config["guild_id"], panel_config.get("channel_id"),
-            json.dumps(panel_config.get("buttons", {}), ensure_ascii=False)
+    async with database_operation(write=True) as db:
+        await db.execute(
+            """
+            INSERT INTO custom_panels (message_id, guild_id, channel_id, buttons_json)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (message_id) DO UPDATE SET
+                guild_id = excluded.guild_id,
+                channel_id = excluded.channel_id,
+                buttons_json = excluded.buttons_json
+            """,
+            (
+                message_id, panel_config["guild_id"], panel_config.get("channel_id"),
+                json.dumps(panel_config.get("buttons", {}), ensure_ascii=False)
+            )
         )
-    )
-    await db.commit()
 
 
 async def remove_panel(message_id: int) -> bool:
@@ -59,9 +58,8 @@ async def remove_panel(message_id: int) -> bool:
     Returns:
         True 表示已移除資料
     """
-    db = get_db()
-    cursor = await db.execute("DELETE FROM custom_panels WHERE message_id = ?", (message_id,))
-    await db.commit()
+    async with database_operation(write=True) as db:
+        cursor = await db.execute("DELETE FROM custom_panels WHERE message_id = ?", (message_id,))
     return cursor.rowcount > 0
 
 
@@ -88,4 +86,3 @@ class CustomPanelRepositoryCache:
 
 
 CustomPanelStore = CustomPanelRepositoryCache()
-

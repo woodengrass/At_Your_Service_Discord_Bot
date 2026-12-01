@@ -27,8 +27,6 @@ def resolve_db_path(configured_path: str | None) -> Path:
     return database_path.resolve()
 
 
-DB_PATH = resolve_db_path(os.getenv("BOT_DB_PATH"))
-
 _connection: aiosqlite.Connection | None = None
 
 
@@ -37,7 +35,7 @@ async def init_db() -> None:
     初始化資料庫連線並建立所需的資料表，機器人啟動時只需呼叫一次。
     """
     global _connection
-    database_path = Path(DB_PATH)
+    database_path = resolve_db_path(os.getenv("BOT_DB_PATH"))
     database_path.parent.mkdir(parents=True, exist_ok=True)
     logger.info("使用資料庫路徑：%s", database_path.resolve())
     _connection = await aiosqlite.connect(str(database_path))

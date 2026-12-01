@@ -39,9 +39,6 @@ EXTENSIONS = [
 configure_logging()
 logger = logging.getLogger(__name__)
 
-load_dotenv(dotenv_path="token.env")
-DISCORD_TOKEN = os.getenv("DISCORD_BOT_TOKEN")
-
 intents = discord.Intents.all()
 
 
@@ -96,7 +93,8 @@ async def main() -> None:
     """
     啟動機器人。
     """
-    await bot.start(DISCORD_TOKEN)
+    load_dotenv(dotenv_path="token.env")
+    await bot.start(os.getenv("DISCORD_BOT_TOKEN"))
 
 
 if __name__ == "__main__":

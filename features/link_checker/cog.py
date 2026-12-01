@@ -12,7 +12,6 @@ import aiohttp
 import discord
 import imagehash
 from discord.ext import commands, tasks
-from dotenv import load_dotenv
 from PIL import Image
 from pyzbar.pyzbar import decode as decode_qr_codes
 
@@ -25,9 +24,6 @@ from features.link_checker.url_safety import PublicAddressResolver, is_safe_publ
 
 logger = logging.getLogger(__name__)
 
-load_dotenv("token.env")
-
-GOOGLE_API_KEY = os.getenv("GOOGLE_SAFE_BROWSING_KEY")
 MAX_SHORT_URL_REDIRECTS = 3
 REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
@@ -234,11 +230,12 @@ class LinkChecker(commands.Cog):
         Returns:
             True 表示安全；若 API 未設定或呼叫失敗則預設回傳 True
         """
-        if not GOOGLE_API_KEY:
+        api_key = os.getenv("GOOGLE_SAFE_BROWSING_KEY")
+        if not api_key:
             return True
 
         api_url = "https://safebrowsing.googleapis.com/v5alpha1/urls:search"
-        params = {"key": GOOGLE_API_KEY, "urls[]": url}
+        params = {"key": api_key, "urls[]": url}
 
         try:
             async with self.session.get(api_url, params=params, timeout=3) as response:
@@ -511,4 +508,3 @@ class LinkChecker(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(LinkChecker(bot))
-

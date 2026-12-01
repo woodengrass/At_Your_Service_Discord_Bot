@@ -131,12 +131,6 @@ class WarningWizardSession:
             self._store.discard(self.key)
 
 
-async def get_wip_warning(
-    interaction: discord.Interaction, session_key: WarningSessionKey, draft_store: WarningDraftStore
-) -> dict | None:
-    return await WarningWizardSession(draft_store, session_key).draft_for(interaction)
-
-
 class WarningPageState:
     """計算定時提醒面板與選單的分頁範圍。"""
 

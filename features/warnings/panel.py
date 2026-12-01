@@ -7,7 +7,6 @@ from features.warnings.schedule import _parse_schedule_time as _parse_schedule_t
 from features.warnings.service import WarningStore
 from features.warnings.wizard_state import WarningDraftStore, WarningPageState
 from features.warnings.wizard_state import create_warning_session_key as _create_warning_session_key
-from features.warnings.wizard_state import get_wip_warning as _get_wip_warning  # noqa: F401
 from features.warnings.wizard_views import WarningContentModal
 from features.warnings.wizard_views import WarningScheduleView as WarningScheduleView
 from features.warnings.wizard_views import WarningTargetView as WarningTargetView

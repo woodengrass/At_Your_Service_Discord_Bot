@@ -11,6 +11,7 @@ from discord.app_commands import locale_str
 from discord.ext import commands
 from discord.ui import View
 
+from core.compensations import Compensations
 from core.i18n import i18n
 from features.tickets.repository import TicketStore
 
@@ -222,8 +223,8 @@ class TicketOpenButton(View):
 
     async def _create_ticket(self, guild: discord.Guild, user: discord.Member) -> discord.TextChannel:
         category = discord.utils.get(guild.categories, name="客服單")
-        created_category = None
         ticket_channel = None
+        ticket_channel_deleted = False
         channel_name = f"ticket-{user.name}".replace(" ", "-").lower()
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
@@ -231,14 +232,30 @@ class TicketOpenButton(View):
             guild.me: discord.PermissionOverwrite(view_channel=True),
         }
 
+        async def delete_created_category() -> None:
+            if ticket_channel is not None and not ticket_channel_deleted:
+                return
+            # Deleted channels may still be cached while Discord delivers the gateway event.
+            if not any(ticket_channel is None or channel.id != ticket_channel.id for channel in category.channels):
+                await category.delete()
+
+        async def delete_created_channel() -> None:
+            nonlocal ticket_channel_deleted
+            with suppress(discord.NotFound):
+                await ticket_channel.delete()
+            ticket_channel_deleted = True
+
+        undo = Compensations(logger)
         try:
             if category is None:
-                created_category = category = await guild.create_category("客服單")
+                category = await guild.create_category("客服單")
+                undo.defer(f"清理未完成的客服單分類失敗（伺服器 ID={guild.id}）", delete_created_category)
             ticket_channel = await guild.create_text_channel(
                 channel_name,
                 category=category,
                 overwrites=overwrites
             )
+            undo.defer(f"清理未完成的客服單頻道失敗（伺服器 ID={guild.id}）", delete_created_channel)
             embed = discord.Embed(
                 title=i18n.get_text("messages.ticket_created_title", guild.id),
                 description=i18n.get_text(
@@ -249,6 +266,8 @@ class TicketOpenButton(View):
             )
             ticket_message = await ticket_channel.send(embed=embed)
             await ticket_message.pin()
+            # Cancellation can interrupt the waiter while SQLite commits the ticket.
+            undo.defer("清理未完成的客服單記錄失敗", TicketStore.remove_ticket, guild.id, ticket_channel.id)
             await TicketStore.add_ticket(
                 guild.id,
                 {
@@ -261,22 +280,7 @@ class TicketOpenButton(View):
             )
             await ticket_message.edit(view=TicketControlView(guild.id))
         except (Exception, asyncio.CancelledError):
-            try:
-                if ticket_channel is not None:
-                    with suppress(discord.NotFound):
-                        await ticket_channel.delete()
-                # Deleted channels may still be cached while Discord delivers the gateway event.
-                try:
-                    if created_category is not None and not any(
-                        ticket_channel is None or channel.id != ticket_channel.id
-                        for channel in created_category.channels
-                    ):
-                        await created_category.delete()
-                finally:
-                    if ticket_channel is not None:
-                        await TicketStore.remove_ticket(guild.id, ticket_channel.id)
-            except Exception:
-                logger.exception("清理未完成的客服單失敗（伺服器 ID=%s）", guild.id)
+            await undo.rollback()
             raise
 
         return ticket_channel

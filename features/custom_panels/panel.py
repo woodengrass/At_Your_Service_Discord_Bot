@@ -6,6 +6,7 @@ from contextlib import suppress
 import discord
 from discord.ui import Button, ChannelSelect, Modal, RoleSelect, Select, TextInput, View
 
+from core.compensations import Compensations
 from core.i18n import i18n
 from core.ui_constants import MODAL_TITLE_MAX_LENGTH, PANEL_TIMEOUT_SECONDS, TEXT_INPUT_LABEL_MAX_LENGTH, truncate_text
 from features.custom_panels.service import CustomPanelStore
@@ -45,8 +46,11 @@ class PanelPublishSelect(ChannelSelect):
                 await interaction.followup.send(error_message, ephemeral=True)
                 return
 
-        message = None
-        view = None
+        async def delete_unpublished_message() -> None:
+            with suppress(discord.NotFound):
+                await message.delete()
+
+        undo = Compensations(logger)
         try:
             config = {
                 "guild_id": guild_id,
@@ -55,21 +59,17 @@ class PanelPublishSelect(ChannelSelect):
             }
             view = CustomPanelView(config)
             message = await channel.send(embed=self.editor_view.current_embed)
+            undo.defer(f"清理未完成的自訂面板訊息失敗（訊息 ID={message.id}）", delete_unpublished_message)
             config["message_id"] = message.id
+            # The write can commit even if its waiter is cancelled.
+            undo.defer("清理未完成的自訂面板記錄失敗", CustomPanelStore.remove_panel, message.id)
             await CustomPanelStore.set_panel(message.id, config)
             # Editing with a view also registers it for this message in discord.py.
+            undo.defer("停止未完成的自訂面板失敗", view.stop)
             await message.edit(view=view)
         except (Exception, asyncio.CancelledError) as error:
             logger.exception("發布自訂面板失敗（頻道 ID=%s）", channel.id)
-            if view is not None:
-                view.stop()
-            if message is not None:
-                try:
-                    with suppress(discord.NotFound):
-                        await message.delete()
-                    await CustomPanelStore.remove_panel(message.id)
-                except Exception:
-                    logger.exception("清理未完成的自訂面板失敗（訊息 ID=%s）", message.id)
+            await undo.rollback()
             if isinstance(error, asyncio.CancelledError):
                 raise
             await interaction.followup.send(i18n.get_text("messages.error_unknown", guild_id), ephemeral=True)

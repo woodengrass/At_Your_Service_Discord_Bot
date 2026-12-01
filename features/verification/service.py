@@ -6,6 +6,8 @@ from collections.abc import Awaitable, Callable
 
 import discord
 
+from core.compensations import Compensations
+
 logger = logging.getLogger(__name__)
 
 BOT_LIKE_USERNAME_PATTERN = re.compile(r'^[a-zA-Z]+\d{3,}$')
@@ -90,54 +92,6 @@ def _copy_overwrite(overwrite: discord.PermissionOverwrite | None) -> discord.Pe
     return discord.PermissionOverwrite.from_pair(allow, deny)
 
 
-async def _rollback_lockdown(
-    guild: discord.Guild,
-    verified_role: discord.Role,
-    granted_members: list[discord.Member],
-    channel_snapshots: list[
-        tuple[discord.TextChannel, discord.PermissionOverwrite | None, discord.PermissionOverwrite | None]
-    ],
-) -> int:
-    """
-    回復本次驗證系統啟用流程已完成的身分組與頻道權限變更。
-
-    Args:
-        guild: Discord 伺服器
-        verified_role: 本次授予的已驗證身分組
-        granted_members: 本次成功授予身分組的成員
-        channel_snapshots: 本次修改過的頻道及修改前權限快照
-
-    Returns:
-        回復失敗的操作數量
-    """
-    failure_count = 0
-    for channel, everyone_overwrite, verified_overwrite in reversed(channel_snapshots):
-        overwrite_targets = (
-            (guild.default_role, everyone_overwrite),
-            (verified_role, verified_overwrite),
-        )
-        for target, overwrite in overwrite_targets:
-            try:
-                await channel.set_permissions(target, overwrite=overwrite)
-            except Exception as error:
-                failure_count += 1
-                logger.error(
-                    f"回復驗證頻道權限失敗（頻道 ID={channel.id}，目標 ID={target.id}）：{error}",
-                    exc_info=True,
-                )
-        await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
-
-    for member in reversed(granted_members):
-        try:
-            await member.remove_roles(verified_role, reason="驗證系統啟用失敗，回復本次變更")
-        except Exception as error:
-            failure_count += 1
-            logger.error(f"回復既有成員身分組失敗（成員 ID={member.id}）：{error}", exc_info=True)
-        await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
-
-    return failure_count
-
-
 def _has_higher_or_equal_authority(member: discord.Member, bot_member: discord.Member) -> bool:
     """
     判斷成員是否為管理員，或身分組位置與機器人相同／更高，這種成員機器人本來就無法異動其身分組，
@@ -212,11 +166,9 @@ async def lockdown_and_grandfather(
             "rollback_failure_count": 0,
         }
 
-    granted_members: list[discord.Member] = []
+    undo = Compensations(logger)
+    member_count = 0
     skipped_member_count = 0
-    channel_snapshots: list[
-        tuple[discord.TextChannel, discord.PermissionOverwrite | None, discord.PermissionOverwrite | None]
-    ] = []
     channel_count = 0
     save_task = None
     try:
@@ -227,21 +179,34 @@ async def lockdown_and_grandfather(
                 skipped_member_count += 1
                 continue
             await member.add_roles(verified_role, reason="驗證系統啟用：既有成員自動放行")
-            granted_members.append(member)
+            member_count += 1
+            undo.defer("回復身分組時等待失敗", asyncio.sleep, LOCKDOWN_API_DELAY_SECONDS)
+            undo.defer(
+                f"回復既有成員身分組失敗（成員 ID={member.id}）", member.remove_roles,
+                verified_role, reason="驗證系統啟用失敗，回復本次變更",
+            )
             await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
 
         for channel in lockable_channels:
             everyone_snapshot = _copy_overwrite(channel.overwrites.get(guild.default_role))
             verified_snapshot = _copy_overwrite(channel.overwrites.get(verified_role))
-            channel_snapshots.append((channel, everyone_snapshot, verified_snapshot))
+            undo.defer("回復頻道權限時等待失敗", asyncio.sleep, LOCKDOWN_API_DELAY_SECONDS)
             # 先讀出頻道原本的 overwrite 再修改單一欄位，避免覆蓋掉既有的 view_channel 等其他設定
             everyone_overwrite = channel.overwrites_for(guild.default_role)
             everyone_overwrite.send_messages = False
             await channel.set_permissions(guild.default_role, overwrite=everyone_overwrite)
+            undo.defer(
+                f"回復 @everyone 驗證頻道權限失敗（頻道 ID={channel.id}）",
+                channel.set_permissions, guild.default_role, overwrite=everyone_snapshot,
+            )
 
             verified_overwrite = channel.overwrites_for(verified_role)
             verified_overwrite.send_messages = True
             await channel.set_permissions(verified_role, overwrite=verified_overwrite)
+            undo.defer(
+                f"回復已驗證身分組頻道權限失敗（頻道 ID={channel.id}）",
+                channel.set_permissions, verified_role, overwrite=verified_snapshot,
+            )
             channel_count += 1
             await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
 
@@ -257,12 +222,12 @@ async def lockdown_and_grandfather(
             else:
                 raise
         logger.exception("驗證系統啟用失敗（伺服器 ID=%s）", guild.id)
-        rollback_failure_count = await _rollback_lockdown(guild, verified_role, granted_members, channel_snapshots)
+        rollback_failure_count = await undo.rollback()
         if isinstance(error, asyncio.CancelledError):
             raise
         return {
             "success": False,
-            "member_count": len(granted_members),
+            "member_count": member_count,
             "skipped_member_count": skipped_member_count,
             "channel_count": channel_count,
             "failure_count": 1,
@@ -271,10 +236,9 @@ async def lockdown_and_grandfather(
 
     return {
         "success": True,
-        "member_count": len(granted_members),
+        "member_count": member_count,
         "skipped_member_count": skipped_member_count,
         "channel_count": channel_count,
         "failure_count": 0,
         "rollback_failure_count": 0,
     }
-

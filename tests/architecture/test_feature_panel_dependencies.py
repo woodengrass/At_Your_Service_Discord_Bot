@@ -169,3 +169,57 @@ def test_attachment_consumers_use_the_bounded_downloader() -> None:
                     "Use core.attachment_download.download_attachment and attachment_file."
                 )
     assert not violations, "\n".join(violations)
+
+
+def test_discord_workflows_use_shared_compensations() -> None:
+    workflows = {
+        "tickets": {"_create_ticket"},
+        "verification": {
+            "_approve_member", "_open_review_channel", "_recover_incomplete_review_creations",
+            "lockdown_and_grandfather",
+        },
+        "custom_panels": {"PanelPublishSelect.callback"},
+    }
+    cleanup_calls = {
+        "delete", "add_roles", "remove_roles", "remove_panel", "remove_ticket",
+        "reset_review_creation", "set_permissions", "stop",
+    }
+    violations = []
+    for feature, names in workflows.items():
+        found = set()
+        for path in (FEATURES / feature).rglob("*.py"):
+            tree = _parse(path)
+            candidates = [(node.name, node) for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)]
+            candidates.extend(
+                (f"{cls.name}.{node.name}", node)
+                for cls in ast.walk(tree)
+                if isinstance(cls, ast.ClassDef)
+                for node in cls.body
+                if isinstance(node, ast.AsyncFunctionDef)
+            )
+            for name, function in candidates:
+                if name not in names:
+                    continue
+                found.add(name)
+                calls = {
+                    ast.unparse(node.func)
+                    for node in ast.walk(function)
+                    if isinstance(node, ast.Call)
+                }
+                direct_cleanup = any(
+                    ast.unparse(call.func).rsplit(".", 1)[-1] in cleanup_calls
+                    for handler in ast.walk(function)
+                    if isinstance(handler, ast.ExceptHandler)
+                    for call in ast.walk(handler)
+                    if isinstance(call, ast.Call)
+                )
+                if (
+                    direct_cleanup
+                    or "Compensations" not in calls
+                    or not any(call.endswith(".defer") for call in calls)
+                    or not any(call.endswith(".rollback") for call in calls)
+                ):
+                    violations.append(f"{path.relative_to(PROJECT_ROOT)}:{function.lineno}: {name}")
+        violations.extend(f"{feature}: missing workflow {name}" for name in sorted(names - found))
+    message = "Register undo steps with core.compensations.Compensations and run rollback():"
+    assert not violations, "\n".join([message, *violations])

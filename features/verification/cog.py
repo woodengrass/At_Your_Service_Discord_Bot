@@ -6,6 +6,7 @@ import discord
 from discord.ext import commands
 
 from core.audit_log_repository import add_log_entry
+from core.compensations import Compensations
 from core.guild_setting_definitions import (
     VERIFICATION_ENABLED,
     VERIFICATION_NEW_ACCOUNT_DAYS,
@@ -431,37 +432,30 @@ class Verification(commands.Cog):
             )
             return False
 
-        added_verified_role = False
-        removed_restricted_role = False
+        undo = Compensations(logger)
         try:
             if verified_role not in member.roles:
                 await member.add_roles(verified_role, reason=approved_reason)
-                added_verified_role = True
+                undo.defer(
+                    "回復已驗證身分組失敗", member.remove_roles, verified_role,
+                    reason="驗證核准失敗，回復已驗證身分組",
+                )
             if restricted_role in member.roles:
                 await member.remove_roles(restricted_role, reason=approved_reason)
-                removed_restricted_role = True
+                undo.defer(
+                    "回復待驗證身分組失敗", member.add_roles, restricted_role,
+                    reason="驗證核准失敗，回復待驗證身分組",
+                )
         except Exception as error:
             logger.error(f"驗證通過後身分組調整失敗：{error}", exc_info=True)
-            await self._rollback_approval_roles(
-                member,
-                verified_role,
-                restricted_role,
-                added_verified_role,
-                removed_restricted_role,
-            )
+            await undo.rollback()
             return False
 
         try:
             await set_status(guild.id, member.id, "approved")
         except Exception as error:
             logger.error(f"更新驗證通過狀態失敗：{error}", exc_info=True)
-            await self._rollback_approval_roles(
-                member,
-                verified_role,
-                restricted_role,
-                added_verified_role,
-                removed_restricted_role,
-            )
+            await undo.rollback()
             return False
 
         try:
@@ -469,35 +463,6 @@ class Verification(commands.Cog):
         except Exception as error:
             logger.error(f"寫入驗證通過稽核紀錄失敗：{error}", exc_info=True)
         return True
-
-    async def _rollback_approval_roles(
-        self,
-        member: discord.Member,
-        verified_role: discord.Role,
-        restricted_role: discord.Role,
-        added_verified_role: bool,
-        removed_restricted_role: bool,
-    ) -> None:
-        """
-        回復本次核准流程已完成的身分組變更，避免 Discord 狀態與資料庫狀態不一致。
-
-        Args:
-            member: 要回復身分組的成員
-            verified_role: 已驗證身分組
-            restricted_role: 待驗證身分組
-            added_verified_role: 本次流程是否新增過已驗證身分組
-            removed_restricted_role: 本次流程是否移除過待驗證身分組
-        """
-        if removed_restricted_role:
-            try:
-                await member.add_roles(restricted_role, reason="驗證核准失敗，回復待驗證身分組")
-            except Exception as error:
-                logger.error(f"回復待驗證身分組失敗：{error}", exc_info=True)
-        if added_verified_role:
-            try:
-                await member.remove_roles(verified_role, reason="驗證核准失敗，回復已驗證身分組")
-            except Exception as error:
-                logger.error(f"回復已驗證身分組失敗：{error}", exc_info=True)
 
     async def _open_review_channel(
         self, guild: discord.Guild, member: discord.Member
@@ -532,16 +497,19 @@ class Verification(commands.Cog):
             if review_role:
                 overwrites[review_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
 
-        review_channel = None
+        undo = Compensations(logger)
+        # The caller has already claimed the review record.
+        undo.defer("回復驗證審核建立狀態失敗", reset_review_creation, guild.id, member.id)
         try:
             review_channel = await guild.create_text_channel(
                 channel_name, category=category, overwrites=overwrites
             )
+            undo.defer("清理建立失敗的驗證審核頻道失敗", review_channel.delete)
             if not await set_review_channel(guild.id, member.id, review_channel.id):
                 raise RuntimeError("驗證紀錄已不在建立審核頻道狀態")
         except Exception as error:
             logger.error(f"建立驗證審核頻道失敗：{error}", exc_info=True)
-            await self._cleanup_failed_review_creation(guild.id, member.id, review_channel)
+            await undo.rollback()
             return None
 
         account_age_days = (datetime.datetime.now(datetime.timezone.utc) - member.created_at).days
@@ -559,7 +527,7 @@ class Verification(commands.Cog):
             await review_channel.send(content=member.mention, embed=embed, view=view)
         except Exception as error:
             logger.error(f"發送驗證審核請求失敗：{error}", exc_info=True)
-            await self._cleanup_failed_review_creation(guild.id, member.id, review_channel)
+            await undo.rollback()
             return None
 
         try:
@@ -577,50 +545,22 @@ class Verification(commands.Cog):
                 member.id,
                 review_channel.id,
             )
-            await self._cleanup_failed_review_creation(guild.id, member.id, review_channel)
+            await undo.rollback()
             return None
 
         return review_channel
-
-    async def _cleanup_failed_review_creation(
-        self,
-        guild_id: int,
-        user_id: int,
-        review_channel: discord.TextChannel | None,
-    ) -> None:
-        """
-        清理由建立失敗流程留下的審核頻道，並將驗證紀錄回復為 pending。
-
-        Args:
-            guild_id: 伺服器 ID
-            user_id: 使用者 ID
-            review_channel: 已建立的審核頻道；尚未建立時為 None
-        """
-        if review_channel is not None:
-            try:
-                await review_channel.delete()
-            except Exception as error:
-                logger.error(f"清理建立失敗的驗證審核頻道失敗：{error}", exc_info=True)
-        try:
-            await reset_review_creation(guild_id, user_id)
-        except Exception as error:
-            logger.error(f"回復驗證審核建立狀態失敗：{error}", exc_info=True)
 
     async def _recover_incomplete_review_creations(self) -> None:
         """
         Bot 啟動時清理前次程序中斷所留下的建立中審核頻道，並回復驗證紀錄。
         """
         for guild_id, user_id, channel_id in await get_review_creations():
+            undo = Compensations(logger)
+            undo.defer("回復中斷的驗證審核狀態失敗", reset_review_creation, guild_id, user_id)
             review_channel = self.bot.get_channel(channel_id) if channel_id else None
             if isinstance(review_channel, discord.TextChannel):
-                try:
-                    await review_channel.delete()
-                except Exception as error:
-                    logger.error(f"清理中斷的驗證審核頻道失敗：{error}", exc_info=True)
-            try:
-                await reset_review_creation(guild_id, user_id)
-            except Exception as error:
-                logger.error(f"回復中斷的驗證審核狀態失敗：{error}", exc_info=True)
+                undo.defer("清理中斷的驗證審核頻道失敗", review_channel.delete)
+            await undo.rollback()
 
 
 async def setup(bot: commands.Bot) -> None:

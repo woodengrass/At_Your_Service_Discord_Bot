@@ -17,6 +17,7 @@ from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
 from core.ui_navigation import BackCallback
+from features.verification.views import VerificationButtonView
 
 logger = logging.getLogger(__name__)
 _lockdown_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
@@ -291,8 +292,6 @@ class VerificationSettingSelect(discord.ui.Select):
         Args:
             interaction: 觸發發布的互動物件
         """
-        from features.verification.cog import VerificationButtonView
-
         verify_channel_id = GuildSettings.get(self.guild_id, VERIFICATION_CHANNEL_ID)
         if not verify_channel_id:
             await interaction.response.send_message(

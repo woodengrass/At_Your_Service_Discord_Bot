@@ -5,11 +5,12 @@ import discord
 from discord import app_commands
 from discord.app_commands import locale_str
 from discord.ext import commands
-from discord.ui import Button, Modal, TextInput, View
+from discord.ui import Button, View
 
 from core.i18n import i18n
 from features.custom_panels.panel import CustomPanelEditorView
-from features.custom_panels.repository import CustomPanelStore
+from features.custom_panels.service import CustomPanelStore, PanelActions, panel_actions
+from features.custom_panels.views import CustomPanelView, PanelInputModal
 
 logger = logging.getLogger(__name__)
 
@@ -67,84 +68,6 @@ class VerifyControlView(View):
 
 
 # ==============================================================================
-#  組件 2: 輸入表單 (Modal)
-# ==============================================================================
-class PanelInputModal(Modal):
-    """
-    自訂面板的表單輸入視窗，提交後將內容交由 CustomPanelSystem 處理。
-    """
-
-    def __init__(self, bot: commands.Bot, title: str, label: str, guild_id: int, button_config: dict) -> None:
-        super().__init__(title=title[:45])
-        self.bot = bot
-        self.guild_id = guild_id
-        self.button_config = button_config
-
-        self.input_text = TextInput(
-            label=label[:45],
-            style=discord.TextStyle.paragraph,
-            required=True,
-            max_length=1000
-        )
-        self.add_item(self.input_text)
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        # 邏輯分離：Modal 只負責傳遞資料，實際處理交給 Cog
-        await interaction.response.defer(ephemeral=True)
-
-        cog = self.bot.get_cog("CustomPanelSystem")
-        if cog:
-            await cog.submit_form_log(interaction, self.button_config, self.input_text.value)
-        else:
-            error_message = i18n.get_text("messages.error_cog_not_loaded", self.guild_id)
-            await interaction.followup.send(error_message, ephemeral=True)
-
-
-# ==============================================================================
-#  組件 3: 面板按鈕 (Panel Button)
-# ==============================================================================
-class PanelButton(Button):
-    """
-    自訂面板上的單一按鈕，點擊後交由 CustomPanelSystem 處理對應行為。
-    """
-
-    def __init__(self, bot: commands.Bot, button_id: str, button_config: dict, guild_id: int) -> None:
-        style_map = {"blue": discord.ButtonStyle.blurple, "gray": discord.ButtonStyle.gray,
-                     "green": discord.ButtonStyle.green, "red": discord.ButtonStyle.red}
-
-        super().__init__(
-            style=style_map.get(button_config.get("style"), discord.ButtonStyle.gray),
-            label=button_config.get("label", i18n.get_text("messages.custom_panel_default_button", guild_id)),
-            custom_id=button_id
-        )
-        self.bot = bot
-        self.config = button_config
-        self.guild_id = guild_id
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        cog = self.bot.get_cog("CustomPanelSystem")
-        if cog:
-            await cog.handle_panel_click(interaction, self.config)
-        else:
-            error_message = i18n.get_text("messages.error_cog_not_loaded", self.guild_id)
-            await interaction.response.send_message(error_message, ephemeral=True)
-
-
-class CustomPanelView(View):
-    """
-    自訂面板的整體 View，依設定動態建立各個 PanelButton。
-    """
-
-    def __init__(self, bot: commands.Bot, panel_config: dict) -> None:
-        super().__init__(timeout=None)
-        self.guild_id = panel_config.get("guild_id")
-
-        buttons = panel_config.get("buttons", {})
-        for button_uuid, button_data in buttons.items():
-            self.add_item(PanelButton(bot, button_uuid, button_data, self.guild_id))
-
-
-# ==============================================================================
 #  Cog: 系統核心邏輯
 # ==============================================================================
 class CustomPanelSystem(commands.Cog):
@@ -154,6 +77,7 @@ class CustomPanelSystem(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self.actions = PanelActions(self.handle_panel_click, self.submit_form_log)
 
     async def cog_load(self) -> None:
         """
@@ -163,7 +87,11 @@ class CustomPanelSystem(commands.Cog):
         """
         from core import lifecycle
         lifecycle.register_cleanup_handler(self._cleanup_stale_panels)
+        panel_actions[self.bot] = self.actions
         self._register_persistent_views()
+
+    def cog_unload(self) -> None:
+        panel_actions.pop(self.bot, None)
 
     def _register_persistent_views(self) -> None:
         """
@@ -175,7 +103,7 @@ class CustomPanelSystem(commands.Cog):
 
         for message_id, panel_config in all_custom_panels.items():
             try:
-                view = CustomPanelView(self.bot, panel_config)
+                view = CustomPanelView(panel_config)
                 self.bot.add_view(view)
                 registered_count += 1
             except Exception as e:
@@ -292,7 +220,7 @@ class CustomPanelSystem(commands.Cog):
                 input_label = config.get("input_label", "Input:") or "Input"
 
                 # 呼叫 Modal
-                modal = PanelInputModal(self.bot, modal_title, input_label, guild_id, config)
+                modal = PanelInputModal(modal_title, input_label, guild_id, config)
                 await interaction.response.send_modal(modal)
 
         except Exception as error:
@@ -607,4 +535,3 @@ class CustomPanelCommands(commands.Cog):
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(CustomPanelSystem(bot))
     await bot.add_cog(CustomPanelCommands())
-

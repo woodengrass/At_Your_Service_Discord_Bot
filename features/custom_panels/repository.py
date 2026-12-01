@@ -61,28 +61,3 @@ async def remove_panel(message_id: int) -> bool:
     async with database_operation(write=True) as db:
         cursor = await db.execute("DELETE FROM custom_panels WHERE message_id = ?", (message_id,))
     return cursor.rowcount > 0
-
-
-class CustomPanelRepositoryCache:
-    """維護自訂面板的記憶體讀取快取。"""
-
-    def __init__(self) -> None:
-        self.data: dict = {}
-
-    async def load_cache(self) -> None:
-        """從資料庫重新載入全部自訂面板。"""
-        self.data = await get_all_data()
-
-    async def set_panel(self, message_id: int, panel_config: dict) -> None:
-        """新增或更新自訂面板並同步快取。"""
-        await set_panel(message_id, panel_config)
-        self.data.setdefault("panels", {})[str(message_id)] = panel_config
-
-    async def remove_panel(self, message_id: int) -> bool:
-        """移除自訂面板並同步快取。"""
-        removed = await remove_panel(message_id)
-        self.data.get("panels", {}).pop(str(message_id), None)
-        return removed
-
-
-CustomPanelStore = CustomPanelRepositoryCache()

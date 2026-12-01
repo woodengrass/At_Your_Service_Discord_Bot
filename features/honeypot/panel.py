@@ -1,14 +1,14 @@
 ﻿import discord
-from discord.ext import commands
 
 from core.guild_setting_definitions import HONEYPOT_CHANNEL_ID
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
 from core.ui_navigation import BackCallback
+from features.honeypot.service import get_banned_texts
 
 
-def get_banned_log_embed(guild_id: int, bot: commands.Bot) -> discord.Embed:
+def get_banned_log_embed(guild_id: int, bot: discord.Client) -> discord.Embed:
     """
     取得目前已記錄的蜜罐違規訊息內容。
 
@@ -19,10 +19,9 @@ def get_banned_log_embed(guild_id: int, bot: commands.Bot) -> discord.Embed:
     Returns:
         違規訊息列表 Embed
     """
-    monitor_cog = bot.get_cog("HoneypotMonitor")
-    if monitor_cog is None:
+    banned_texts = get_banned_texts(bot, guild_id)
+    if banned_texts is None:
         return discord.Embed(description=i18n.get_text("messages.no_module", guild_id), color=discord.Color.red())
-    banned_texts = monitor_cog.get_all_banned_texts(guild_id)
     if not banned_texts:
         return discord.Embed(
             description=i18n.get_text("messages.no_banned_text", guild_id), color=discord.Color.green()

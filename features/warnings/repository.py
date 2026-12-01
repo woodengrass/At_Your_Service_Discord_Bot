@@ -114,35 +114,3 @@ async def toggle_warning(warning_id: str) -> bool | None:
             "UPDATE warnings SET active = ? WHERE warning_id = ?", (int(new_active), warning_id)
         )
     return new_active
-
-
-class WarningRepositoryCache:
-    """維護定時提醒的記憶體讀取快取。"""
-
-    def __init__(self) -> None:
-        self.data: dict[str, dict] = {}
-
-    async def load_cache(self) -> None:
-        """從資料庫重新載入全部定時提醒。"""
-        self.data = await get_all_data()
-
-    async def set_warning(self, warning_id: str, warning: dict) -> None:
-        """新增或更新提醒並同步快取。"""
-        await set_warning(warning_id, warning)
-        self.data[warning_id] = warning
-
-    async def remove_warning(self, warning_id: str) -> bool:
-        """移除提醒並同步快取。"""
-        removed = await remove_warning(warning_id)
-        self.data.pop(warning_id, None)
-        return removed
-
-    async def toggle_warning(self, warning_id: str) -> bool | None:
-        """切換提醒啟用狀態並同步快取。"""
-        new_active = await toggle_warning(warning_id)
-        if new_active is not None and warning_id in self.data:
-            self.data[warning_id]["active"] = new_active
-        return new_active
-
-
-WarningStore = WarningRepositoryCache()

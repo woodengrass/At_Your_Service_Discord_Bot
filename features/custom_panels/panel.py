@@ -8,7 +8,8 @@ from discord.ui import Button, ChannelSelect, Modal, RoleSelect, Select, TextInp
 
 from core.i18n import i18n
 from core.ui_constants import MODAL_TITLE_MAX_LENGTH, PANEL_TIMEOUT_SECONDS, TEXT_INPUT_LABEL_MAX_LENGTH, truncate_text
-from features.custom_panels.repository import CustomPanelStore
+from features.custom_panels.service import CustomPanelStore
+from features.custom_panels.views import CustomPanelView
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +31,6 @@ class PanelPublishSelect(ChannelSelect):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        from features.custom_panels.cog import CustomPanelView
-
         await interaction.response.defer(ephemeral=True)
 
         guild_id = self.editor_view.guild_id
@@ -54,7 +53,7 @@ class PanelPublishSelect(ChannelSelect):
                 "channel_id": channel.id,
                 "buttons": self.editor_view.buttons_data.copy(),
             }
-            view = CustomPanelView(interaction.client, config)
+            view = CustomPanelView(config)
             message = await channel.send(embed=self.editor_view.current_embed)
             config["message_id"] = message.id
             await CustomPanelStore.set_panel(message.id, config)

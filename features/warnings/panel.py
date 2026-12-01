@@ -5,7 +5,7 @@ import discord
 
 from core.i18n import i18n
 from core.ui_constants import MAX_SELECT_OPTIONS, PANEL_TIMEOUT_SECONDS, WARNING_PAGE_SIZE
-from features.warnings.repository import WarningStore
+from features.warnings.service import WarningStore
 from features.warnings.wizard_state import WarningDraftStore, WarningPageState, WarningSessionKey
 
 
@@ -789,4 +789,3 @@ class WarningSettingView(discord.ui.View):
                 embed.add_field(name=field_name, value=field_value, inline=False)
 
         return embed
-

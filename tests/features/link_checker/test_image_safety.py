@@ -84,9 +84,9 @@ def test_process_image_rejects_excessive_pixels(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 50)
     checker = object.__new__(LinkChecker)
     checker.max_image_pixels = 100
-    checker.scam_hashes = []
-
-    qr_urls, matched_label = checker._process_image(str(image_filename), check_qr=True, check_hash=True)
+    qr_urls, matched_label = checker._process_image(
+        str(image_filename), check_qr=True, scam_hashes=(("0000000000000000", "test image"),)
+    )
 
     assert qr_urls == []
     assert matched_label is None
@@ -116,7 +116,7 @@ async def test_message_processes_images_sequentially_and_deletes_temp_files(
         function: object,
         temp_filename: str,
         check_qr: bool,
-        check_hash: bool,
+        scam_hashes: tuple[tuple[str, str], ...],
     ) -> tuple[list[str], None]:
         assert Path(temp_filename).exists()
         events.append(f"process:{Path(temp_filename).suffix}")

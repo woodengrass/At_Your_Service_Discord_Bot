@@ -9,14 +9,7 @@ from PIL import Image
 
 from core import console_dispatcher
 from core.audit_log_repository import delete_user_logs
-from features.link_checker.repository import (
-    add_keyword,
-    add_scam_hash,
-    get_all_keywords,
-    get_all_scam_hashes,
-    remove_keyword,
-    remove_scam_hash,
-)
+from features.link_checker.service import link_checker_data
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +91,7 @@ class AdminConsole(commands.Cog):
         sub_command = args[0]
 
         if sub_command == "list":
-            keywords = await get_all_keywords()
+            keywords = await link_checker_data.get_keywords()
             if not keywords:
                 print("[管理員終端機工具] 目前沒有任何關鍵字。")
                 return
@@ -113,16 +106,14 @@ class AdminConsole(commands.Cog):
         keyword = args[1].lower().strip()
 
         if sub_command == "add":
-            added = await add_keyword(keyword)
+            added = await link_checker_data.add_keyword(keyword)
             if added:
-                await self._refresh_link_checker_cache()
                 print(f"[管理員終端機工具] 已新增關鍵字：{keyword}")
             else:
                 print(f"[管理員終端機工具] 關鍵字已存在：{keyword}")
         elif sub_command == "remove":
-            removed = await remove_keyword(keyword)
+            removed = await link_checker_data.remove_keyword(keyword)
             if removed:
-                await self._refresh_link_checker_cache()
                 print(f"[管理員終端機工具] 已移除關鍵字：{keyword}")
             else:
                 print(f"[管理員終端機工具] 找不到關鍵字：{keyword}")
@@ -163,7 +154,7 @@ class AdminConsole(commands.Cog):
         sub_command = args[0]
 
         if sub_command == "list":
-            scam_hashes = await get_all_scam_hashes()
+            scam_hashes = await link_checker_data.get_scam_hashes()
             if not scam_hashes:
                 print("[管理員終端機工具] 目前沒有任何詐騙圖片雜湊。")
                 return
@@ -226,9 +217,8 @@ class AdminConsole(commands.Cog):
             print(f"[管理員終端機工具] 無法讀取圖片：{file_path}")
             return
 
-        added = await add_scam_hash(phash, label)
+        added = await link_checker_data.add_scam_hash(phash, label)
         if added:
-            await self._refresh_link_checker_scam_hashes()
             print(f"[管理員終端機工具] 已新增詐騙圖片雜湊：{file_path}（標籤：{label}）")
         else:
             print(f"[管理員終端機工具] 這張圖片的雜湊已經存在，略過：{file_path}")
@@ -245,9 +235,8 @@ class AdminConsole(commands.Cog):
             print(f"[管理員終端機工具] 無法讀取圖片：{file_path}")
             return
 
-        removed = await remove_scam_hash(phash)
+        removed = await link_checker_data.remove_scam_hash(phash)
         if removed:
-            await self._refresh_link_checker_scam_hashes()
             print(f"[管理員終端機工具] 已移除詐騙圖片雜湊：{file_path}")
         else:
             print(f"[管理員終端機工具] 找不到對應的雜湊紀錄：{file_path}")
@@ -273,35 +262,17 @@ class AdminConsole(commands.Cog):
             phash = await asyncio.to_thread(self._compute_image_hash, file_path)
             if phash is None:
                 continue
-            added = await add_scam_hash(phash, filename)
+            added = await link_checker_data.add_scam_hash(phash, filename)
             if added:
                 added_count += 1
             else:
                 skipped_count += 1
 
-        await self._refresh_link_checker_scam_hashes()
         print(
             f"[管理員終端機工具] 掃描完成，資料夾：{folder_path}，"
             f"新增 {added_count} 筆，略過（已存在）{skipped_count} 筆。"
         )
 
-    async def _refresh_link_checker_scam_hashes(self) -> None:
-        """
-        通知 LinkChecker Cog 重新載入詐騙圖片雜湊快取，讓新增/移除的雜湊立即生效。
-        """
-        link_checker_cog = self.bot.get_cog("LinkChecker")
-        if link_checker_cog:
-            await link_checker_cog.reload_scam_hashes()
-
-    async def _refresh_link_checker_cache(self) -> None:
-        """
-        通知 LinkChecker Cog 重新載入關鍵字快取，讓新增/移除的關鍵字立即生效。
-        """
-        link_checker_cog = self.bot.get_cog("LinkChecker")
-        if link_checker_cog:
-            await link_checker_cog.reload_keywords()
-
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(AdminConsole(bot))
-

@@ -8,7 +8,7 @@ from discord.app_commands import locale_str
 from discord.ext import commands, tasks
 
 from features.warnings.panel import WarningSettingView
-from features.warnings.repository import WarningStore
+from features.warnings.service import WarningStore
 from features.warnings.wizard_state import WarningDraftStore
 
 logger = logging.getLogger(__name__)
@@ -156,4 +156,3 @@ async def setup(bot: commands.Bot) -> None:
     draft_store = WarningDraftStore()
     await bot.add_cog(WarningTask(bot, draft_store))
     await bot.add_cog(WarningCommands(draft_store))
-

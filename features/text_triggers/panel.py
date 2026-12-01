@@ -3,7 +3,7 @@ from discord.ui import Modal, TextInput
 
 from core.i18n import i18n
 from core.ui_constants import MODAL_TITLE_MAX_LENGTH, PANEL_TIMEOUT_SECONDS, TEXT_INPUT_LABEL_MAX_LENGTH, truncate_text
-from features.text_triggers.repository import add_trigger, delete_trigger, get_guild_triggers
+from features.text_triggers.service import TextTriggerService
 
 
 # --- 新增觸發詞表單 ---
@@ -12,9 +12,8 @@ class TriggerAddModal(Modal):
     新增觸發詞的表單，可設定觸發詞、回覆內容（支援多筆隨機回覆）與是否為模糊比對。
     """
 
-    def __init__(self, guild_id: int, bot: discord.Client, parent_view: "TriggerSettingView") -> None:
+    def __init__(self, guild_id: int, parent_view: "TriggerSettingView") -> None:
         self.guild_id = guild_id
-        self.bot = bot
         self.parent_view = parent_view
         super().__init__(title=truncate_text(i18n.get_text("ui.modal_trigger_title", guild_id), MODAL_TITLE_MAX_LENGTH))
 
@@ -66,11 +65,7 @@ class TriggerAddModal(Modal):
                 "labels.random_response_count", self.guild_id, count=len(response_list)
             )
 
-        await add_trigger(self.guild_id, trigger, saved_response, is_wildcard)
-
-        trigger_cog = self.bot.get_cog("TextTriggers")
-        if trigger_cog:
-            await trigger_cog.reload_triggers()
+        await self.parent_view.triggers.add_trigger(self.guild_id, trigger, saved_response, is_wildcard)
 
         added_message = i18n.get_text(
             "messages.trigger_added",
@@ -92,12 +87,10 @@ class TriggerDeleteSelect(discord.ui.Select):
     def __init__(
         self,
         guild_id: int,
-        bot: discord.Client,
         options: list[discord.SelectOption],
         parent_view: "TriggerSettingView",
     ) -> None:
         self.guild_id = guild_id
-        self.bot = bot
         self.parent_view = parent_view
         super().__init__(
             placeholder=i18n.get_text("ui.select_trigger_delete", guild_id),
@@ -109,13 +102,9 @@ class TriggerDeleteSelect(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction) -> None:
         trigger_to_delete = self.values[0]
 
-        deleted = await delete_trigger(self.guild_id, trigger_to_delete)
+        deleted = await self.parent_view.triggers.delete_trigger(self.guild_id, trigger_to_delete)
 
         if deleted:
-            trigger_cog = self.bot.get_cog("TextTriggers")
-            if trigger_cog:
-                await trigger_cog.reload_triggers()
-
             deleted_message = i18n.get_text("messages.trigger_deleted", self.guild_id, trigger=trigger_to_delete)
             await interaction.response.edit_message(content=None, embed=None, view=self.parent_view)
             await interaction.followup.send(deleted_message, ephemeral=True)
@@ -135,7 +124,6 @@ class TriggerDeleteView(discord.ui.View):
     def __init__(
         self,
         guild_id: int,
-        bot: discord.Client,
         triggers: dict[str, dict],
         parent_view: "TriggerSettingView",
     ) -> None:
@@ -161,7 +149,7 @@ class TriggerDeleteView(discord.ui.View):
                     discord.SelectOption(label=trigger_name[:25], description=description, value=trigger_name)
                 )
 
-            self.add_item(TriggerDeleteSelect(guild_id, bot, options, parent_view))
+            self.add_item(TriggerDeleteSelect(guild_id, options, parent_view))
 
         back_button = discord.ui.Button(
             label=i18n.get_text("ui.back", guild_id), style=discord.ButtonStyle.secondary
@@ -196,10 +184,10 @@ class TriggerSettingView(discord.ui.View):
     觸發詞設定的主面板，提供新增、刪除與查看觸發詞列表的按鈕。
     """
 
-    def __init__(self, guild_id: int, bot: discord.Client) -> None:
+    def __init__(self, guild_id: int, triggers: TextTriggerService) -> None:
         super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
         self.guild_id = guild_id
-        self.bot = bot
+        self.triggers = triggers
 
         label_keys = {
             "btn_add_trigger": "ui.add_trigger",
@@ -212,13 +200,13 @@ class TriggerSettingView(discord.ui.View):
 
     @discord.ui.button(label=None, style=discord.ButtonStyle.success, custom_id="btn_add_trigger")
     async def add_trigger(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        modal = TriggerAddModal(self.guild_id, self.bot, self)
+        modal = TriggerAddModal(self.guild_id, self)
         await interaction.response.send_modal(modal)
 
     @discord.ui.button(label=None, style=discord.ButtonStyle.danger, custom_id="btn_del_trigger")
     async def delete_trigger(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        triggers = await get_guild_triggers(self.guild_id)
-        view = TriggerDeleteView(self.guild_id, self.bot, triggers, self)
+        triggers = await self.triggers.get_guild_triggers(self.guild_id)
+        view = TriggerDeleteView(self.guild_id, triggers, self)
 
         prompt_message = i18n.get_text("messages.no_triggers", self.guild_id) if not triggers else i18n.get_text(
             "ui.select_trigger_delete", self.guild_id)
@@ -226,7 +214,7 @@ class TriggerSettingView(discord.ui.View):
 
     @discord.ui.button(label=None, style=discord.ButtonStyle.primary, custom_id="btn_view_trigger")
     async def view_triggers(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        triggers = await get_guild_triggers(self.guild_id)
+        triggers = await self.triggers.get_guild_triggers(self.guild_id)
 
         if not triggers:
             no_triggers_message = i18n.get_text("messages.no_triggers", self.guild_id)
@@ -252,4 +240,3 @@ class TriggerSettingView(discord.ui.View):
         list_message = i18n.get_text("messages.trigger_list", self.guild_id, output=output)
         embed = discord.Embed(description=list_message, color=discord.Color.blue())
         await interaction.response.edit_message(content=None, embed=embed, view=TriggerListView(self.guild_id, self))
-

@@ -26,7 +26,7 @@ from core.guild_setting_definitions import (
 )
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
-from features.link_checker.repository import get_all_keywords, get_all_scam_hashes, seed_default_keywords_if_empty
+from features.link_checker.service import ScamHashes, link_checker_data
 from features.link_checker.url_safety import PublicAddressResolver, is_safe_public_url
 
 logger = logging.getLogger(__name__)
@@ -69,8 +69,6 @@ class LinkChecker(commands.Cog):
         self.cache: dict[str, tuple[bool, float]] = {}
         self.cache_ttl = 3600  # 快取存活 1 小時
         self.session: aiohttp.ClientSession | None = None
-        self.suspicious_keywords: list[str] = []
-        self.scam_hashes: list[tuple[str, str]] = []
         self.max_image_bytes = IMAGE_MAX_FILE_BYTES
         self.max_image_pixels = IMAGE_MAX_PIXELS
 
@@ -83,21 +81,7 @@ class LinkChecker(commands.Cog):
         connector = aiohttp.TCPConnector(resolver=PublicAddressResolver(), ttl_dns_cache=0)
         timeout = aiohttp.ClientTimeout(total=5, connect=3, sock_read=3)
         self.session = aiohttp.ClientSession(connector=connector, timeout=timeout)
-        await seed_default_keywords_if_empty()
-        await self.reload_keywords()
-        await self.reload_scam_hashes()
-
-    async def reload_keywords(self) -> None:
-        """
-        從資料庫重新載入可疑關鍵字快取，新增/刪除關鍵字後呼叫可立即生效。
-        """
-        self.suspicious_keywords = await get_all_keywords()
-
-    async def reload_scam_hashes(self) -> None:
-        """
-        從資料庫重新載入已知詐騙圖片的感知雜湊快取，新增/刪除雜湊後呼叫可立即生效。
-        """
-        self.scam_hashes = await get_all_scam_hashes()
+        await link_checker_data.load()
 
     async def cog_unload(self) -> None:
         """
@@ -275,7 +259,7 @@ class LinkChecker(commands.Cog):
 
         is_safe = True
 
-        for keyword in self.suspicious_keywords:
+        for keyword in await link_checker_data.get_keywords():
             if keyword in final_url_lower:
                 is_safe = False
                 break
@@ -331,7 +315,9 @@ class LinkChecker(commands.Cog):
                         raise ImageFileTooLargeError
                     temp_file.write(chunk)
 
-    def _process_image(self, image_filename: str, check_qr: bool, check_hash: bool) -> tuple[list[str], str | None]:
+    def _process_image(
+        self, image_filename: str, check_qr: bool, scam_hashes: ScamHashes
+    ) -> tuple[list[str], str | None]:
         """
         同步處理單張圖片：解碼 QR code 取得網址、計算感知雜湊並比對已知詐騙圖片。
         內含 CPU-bound 運算（QR 解碼、雜湊計算），呼叫端應以 asyncio.to_thread 執行，避免阻塞事件迴圈。
@@ -339,7 +325,7 @@ class LinkChecker(commands.Cog):
         Args:
             image_filename: 圖片暫存檔完整路徑
             check_qr: 是否解碼 QR code
-            check_hash: 是否比對詐騙圖片感知雜湊
+            scam_hashes: 要比對的詐騙圖片感知雜湊
 
         Returns:
             (QR code 中解出的網址清單, 相符的詐騙圖片標籤；沒有相符則為 None)
@@ -347,7 +333,7 @@ class LinkChecker(commands.Cog):
         qr_urls: list[str] = []
         matched_label: str | None = None
 
-        if not check_qr and not check_hash:
+        if not check_qr and not scam_hashes:
             return qr_urls, matched_label
 
         try:
@@ -368,10 +354,10 @@ class LinkChecker(commands.Cog):
                         except Exception as error:
                             logger.error(f"QR code 解碼失敗：{error}", exc_info=True)
 
-                    if check_hash:
+                    if scam_hashes:
                         try:
                             current_hash = imagehash.phash(image)
-                            for scam_hash_hex, label in self.scam_hashes:
+                            for scam_hash_hex, label in scam_hashes:
                                 scam_hash = imagehash.hex_to_hash(scam_hash_hex)
                                 if current_hash - scam_hash <= SCAM_IMAGE_HAMMING_THRESHOLD:
                                     matched_label = label
@@ -419,8 +405,9 @@ class LinkChecker(commands.Cog):
                     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
                         temp_filename = temp_file.name
                     await self._download_image_attachment(attachment, temp_filename)
+                    scam_hashes = await link_checker_data.get_scam_hashes() if check_hash else ()
                     qr_urls, matched_label = await asyncio.to_thread(
-                        self._process_image, temp_filename, check_qr, check_hash
+                        self._process_image, temp_filename, check_qr, scam_hashes
                     )
                     urls.extend(qr_urls)
                     if matched_label and image_scam_label is None:

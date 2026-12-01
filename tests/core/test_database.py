@@ -3,12 +3,23 @@ import os
 import subprocess
 import sys
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import aiosqlite
 import pytest
 
 from core import audit_log_repository, database, guild_settings_repository
+from core.guild_setting_definitions import (
+    ANTI_SPAM_ALLOWED_CHANNEL_IDS,
+    ANTI_SPAM_MULTI_CHANNEL,
+    LOG_CHANNEL_ID,
+    VERIFICATION_NEW_ACCOUNT_DAYS,
+    VERIFICATION_VERIFIED_ROLE_ID,
+    WELCOME_AVATAR,
+    WELCOME_DESCRIPTION,
+)
+from core.guild_settings import SettingsManager
 from features.warnings import repository as warning_repository
 
 
@@ -86,13 +97,46 @@ async def test_audit_commit_does_not_persist_failed_settings_write(db_path: Path
             """
         )
         with pytest.raises(aiosqlite.IntegrityError, match="settings write failed"):
-            await guild_settings_repository.set_value(1, "welcome", "enabled", True)
+            await guild_settings_repository.set_value(1, WELCOME_AVATAR, False)
         await audit_log_repository.add_log_entry(1, 2, "spam_timeout", "spam")
 
         async with observer.execute("SELECT COUNT(*) FROM moderation_log") as cursor:
             assert await cursor.fetchone() == (1,)
         async with observer.execute("SELECT COUNT(*) FROM guild_settings") as cursor:
             assert await cursor.fetchone() == (0,)
+
+
+def test_a_reader_cannot_define_a_different_default_for_an_existing_setting() -> None:
+    caller_setting = replace(ANTI_SPAM_MULTI_CHANNEL, default=not ANTI_SPAM_MULTI_CHANNEL.default)
+    with pytest.raises(ValueError, match="Use the registered guild setting"):
+        SettingsManager().get(1, caller_setting)
+
+
+async def test_legacy_guild_rows_reload_as_typed_settings(db_path: Path) -> None:
+    async with aiosqlite.connect(db_path) as conn:
+        await conn.executemany(
+            "INSERT INTO guild_settings (guild_id, section, key, value_json) VALUES (?, ?, ?, ?)",
+            [
+                (1, "common", "log_channel_id", '"101"'),
+                (1, "anti_spam", "allowed_channel_ids", '[102, "103", "invalid"]'),
+                (1, "verification", "verified_role_id", "104"),
+                (1, "verification", "new_account_days", '"10"'),
+                (1, "welcome", "message", '"Welcome!"'),
+                (2, "welcome", "message", '"Old text"'),
+                (2, "welcome", "desc", '""'),
+            ],
+        )
+        await conn.commit()
+
+    settings = SettingsManager()
+    await settings.load_cache()
+
+    assert settings.get(1, LOG_CHANNEL_ID) == 101
+    assert settings.get(1, ANTI_SPAM_ALLOWED_CHANNEL_IDS) == (102, 103)
+    assert settings.get(1, VERIFICATION_VERIFIED_ROLE_ID) == 104
+    assert settings.get(1, VERIFICATION_NEW_ACCOUNT_DAYS) == 10
+    assert settings.get(1, WELCOME_DESCRIPTION) == "Welcome!"
+    assert settings.get(2, WELCOME_DESCRIPTION) == ""
 
 
 async def test_concurrent_warning_toggles_each_flip_the_current_state(db_path: Path) -> None:

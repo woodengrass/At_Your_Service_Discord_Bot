@@ -1,5 +1,6 @@
 ﻿import discord
 
+from core.guild_setting_definitions import ANTI_RAID_ENABLED
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
@@ -22,8 +23,7 @@ class AntiRaidToggleView(discord.ui.View):
         依目前設定重建切換按鈕。
         """
         self.clear_items()
-        config = GuildSettings.get_module_config(self.guild_id, "anti_raid")
-        is_enabled = config.get("enabled", False)
+        is_enabled = GuildSettings.get(self.guild_id, ANTI_RAID_ENABLED)
 
         style = discord.ButtonStyle.success if is_enabled else discord.ButtonStyle.danger
         state_text = i18n.get_text("ui.state_on" if is_enabled else "ui.state_off", self.guild_id)
@@ -33,7 +33,7 @@ class AntiRaidToggleView(discord.ui.View):
 
         async def callback(interaction: discord.Interaction) -> None:
             new_state = not is_enabled
-            await GuildSettings.set_module_config(self.guild_id, "anti_raid", "enabled", new_state)
+            await GuildSettings.set(self.guild_id, ANTI_RAID_ENABLED, new_state)
             self.update_button()
             await interaction.response.edit_message(view=self)
             feature = i18n.get_text("ui.anti_raid_enable", self.guild_id)
@@ -59,5 +59,4 @@ class AntiRaidToggleView(discord.ui.View):
 # ==============================================================================
 #  二級選單 (Sub-Menus)
 # ==============================================================================
-
 

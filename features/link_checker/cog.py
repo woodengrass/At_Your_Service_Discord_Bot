@@ -17,6 +17,13 @@ from pyzbar.pyzbar import decode as decode_qr_codes
 
 from core.audit_log_repository import add_log_entry
 from core.config import CONFIG
+from core.guild_setting_definitions import (
+    LINK_CHECKER_ENABLED,
+    LINK_CHECKER_IMAGE_HASH,
+    LINK_CHECKER_QR_CODE,
+    LOG_CHANNEL_ID,
+    WHITELIST,
+)
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from features.link_checker.repository import get_all_keywords, get_all_scam_hashes, seed_default_keywords_if_empty
@@ -124,8 +131,7 @@ class LinkChecker(commands.Cog):
         Returns:
             True 表示已啟用
         """
-        config = GuildSettings.get_module_config(guild_id, "link_checker")
-        return config.get("enabled", False)
+        return GuildSettings.get(guild_id, LINK_CHECKER_ENABLED)
 
     def is_whitelisted(self, user_id: int, guild_id: int) -> bool:
         """
@@ -138,7 +144,7 @@ class LinkChecker(commands.Cog):
         Returns:
             True 表示使用者在白名單中
         """
-        return str(user_id) in GuildSettings.get_whitelist(guild_id)
+        return user_id in GuildSettings.get(guild_id, WHITELIST)
 
     def is_qr_code_check_enabled(self, guild_id: int) -> bool:
         """
@@ -150,8 +156,7 @@ class LinkChecker(commands.Cog):
         Returns:
             True 表示已啟用（預設開啟）
         """
-        config = GuildSettings.get_module_config(guild_id, "link_checker")
-        return config.get("qr_code_enabled", True)
+        return GuildSettings.get(guild_id, LINK_CHECKER_QR_CODE)
 
     def is_image_hash_check_enabled(self, guild_id: int) -> bool:
         """
@@ -163,8 +168,7 @@ class LinkChecker(commands.Cog):
         Returns:
             True 表示已啟用（預設開啟）
         """
-        config = GuildSettings.get_module_config(guild_id, "link_checker")
-        return config.get("image_hash_enabled", True)
+        return GuildSettings.get(guild_id, LINK_CHECKER_IMAGE_HASH)
 
     async def unshorten_url(self, url: str) -> str:
         """
@@ -492,9 +496,9 @@ class LinkChecker(commands.Cog):
         except Exception as error:
             logger.error(f"禁言詐騙圖片使用者失敗：{error}", exc_info=True)
 
-        announcement_id = GuildSettings.get_log_channel(guild.id)
+        announcement_id = GuildSettings.get(guild.id, LOG_CHANNEL_ID)
         if announcement_id:
-            log_channel = guild.get_channel(int(announcement_id))
+            log_channel = guild.get_channel(announcement_id)
             if log_channel:
                 try:
                     log_message = i18n.get_text(

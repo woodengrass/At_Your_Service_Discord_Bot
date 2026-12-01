@@ -2,6 +2,7 @@ import logging
 
 import discord
 
+from core.guild_setting_definitions import PEOPLE_COUNTING_CHANNEL_ID, PEOPLE_COUNTING_LAST_COUNT
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 
@@ -32,9 +33,7 @@ class PeopleCountChannelSelect(discord.ui.ChannelSelect):
             return
 
         member_count = interaction.guild.member_count
-        await GuildSettings.set_module_config(
-            self.guild_id, "people_counting", "channel_id", str(channel.id)
-        )
+        await GuildSettings.set(self.guild_id, PEOPLE_COUNTING_CHANNEL_ID, channel.id)
 
         try:
             new_name = i18n.get_text(
@@ -49,9 +48,7 @@ class PeopleCountChannelSelect(discord.ui.ChannelSelect):
             await interaction.response.send_message(error_message, ephemeral=True)
             return
 
-        await GuildSettings.set_module_config(
-            self.guild_id, "people_counting", "last_count", member_count
-        )
+        await GuildSettings.set(self.guild_id, PEOPLE_COUNTING_LAST_COUNT, member_count)
         success_message = i18n.get_text(
             "messages.set_count_success",
             self.guild_id,
@@ -65,5 +62,4 @@ class PeopleCountChannelSelect(discord.ui.ChannelSelect):
         )
         await interaction.response.edit_message(embed=self.parent_view.get_embed(), view=self.parent_view)
         await interaction.followup.send(embed=embed, ephemeral=True)
-
 

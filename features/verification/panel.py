@@ -4,6 +4,15 @@ from weakref import WeakValueDictionary
 
 import discord
 
+from core.guild_setting_definitions import (
+    HONEYPOT_CHANNEL_ID,
+    VERIFICATION_CHANNEL_ID,
+    VERIFICATION_ENABLED,
+    VERIFICATION_RESTRICTED_ROLE_ID,
+    VERIFICATION_REVIEW_ROLE_ID,
+    VERIFICATION_VERIFIED_ROLE_ID,
+    Setting,
+)
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
@@ -22,19 +31,19 @@ class VerificationRoleConfigSelect(discord.ui.RoleSelect):
         self,
         guild_id: int,
         parent_view: "VerificationSettingView",
-        config_key: str,
+        setting: Setting[int | None],
         placeholder_key: str,
     ) -> None:
         self.guild_id = guild_id
         self.parent_view = parent_view
-        self.config_key = config_key
+        self.setting = setting
         super().__init__(
             placeholder=i18n.get_text(placeholder_key, guild_id), min_values=1, max_values=1
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         role = self.values[0]
-        await GuildSettings.set_module_config(self.guild_id, "verification", self.config_key, role.id)
+        await GuildSettings.set(self.guild_id, self.setting, role.id)
         await interaction.response.edit_message(
             content=None, embed=self.parent_view.get_embed(), view=self.parent_view
         )
@@ -58,7 +67,7 @@ class VerificationChannelConfigSelect(discord.ui.ChannelSelect):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         channel = self.values[0]
-        await GuildSettings.set_module_config(self.guild_id, "verification", "verify_channel_id", channel.id)
+        await GuildSettings.set(self.guild_id, VERIFICATION_CHANNEL_ID, channel.id)
         await interaction.response.edit_message(
             content=None, embed=self.parent_view.get_embed(), view=self.parent_view
         )
@@ -123,15 +132,14 @@ class VerificationLockdownConfirmView(discord.ui.View):
             )
             lock = _lockdown_locks.setdefault(self.guild_id, asyncio.Lock())
             async with lock:
-                config = GuildSettings.get_module_config(self.guild_id, "verification")
-                if config.get("enabled"):
+                if GuildSettings.get(self.guild_id, VERIFICATION_ENABLED):
                     message = i18n.get_text(
                         "messages.setting_status_updated", self.guild_id,
                         feature=i18n.get_text("ui.verification_toggle", self.guild_id),
                         status=i18n.get_text("ui.state_on", self.guild_id),
                     )
                 else:
-                    message = await self._enable_verification(interaction.guild, config)
+                    message = await self._enable_verification(interaction.guild)
         except Exception:
             logger.exception("無法啟用驗證系統（伺服器 ID=%s）", self.guild_id)
             message = i18n.get_text("messages.verification_lockdown_failed", self.guild_id)
@@ -144,21 +152,25 @@ class VerificationLockdownConfirmView(discord.ui.View):
             message = f"{message}\n{i18n.get_text('messages.error_unknown', self.guild_id)}"
         await interaction.followup.send(message, ephemeral=True)
 
-    async def _enable_verification(self, guild: discord.Guild, config: dict) -> str:
+    async def _enable_verification(self, guild: discord.Guild) -> str:
         from features.verification.service import lockdown_and_grandfather
 
-        verified_role = guild.get_role(int(config.get("verified_role_id") or 0))
-        restricted_role = guild.get_role(int(config.get("restricted_role_id") or 0))
-        verify_channel = guild.get_channel(int(config.get("verify_channel_id") or 0))
+        verified_role_id = GuildSettings.get(self.guild_id, VERIFICATION_VERIFIED_ROLE_ID)
+        restricted_role_id = GuildSettings.get(self.guild_id, VERIFICATION_RESTRICTED_ROLE_ID)
+        verify_channel_id = GuildSettings.get(self.guild_id, VERIFICATION_CHANNEL_ID)
+        if verified_role_id is None or restricted_role_id is None or verify_channel_id is None:
+            return i18n.get_text("messages.verification_lockdown_failed", self.guild_id)
+
+        verified_role = guild.get_role(verified_role_id)
+        restricted_role = guild.get_role(restricted_role_id)
+        verify_channel = guild.get_channel(verify_channel_id)
         if verified_role is None or restricted_role is None or not isinstance(verify_channel, discord.TextChannel):
             return i18n.get_text("messages.verification_lockdown_failed", self.guild_id)
 
-        honeypot_config = GuildSettings.get_module_config(self.guild_id, "honeypot")
-        honeypot_channel_id_str = honeypot_config.get("channel_id")
-        honeypot_channel_id = int(honeypot_channel_id_str) if honeypot_channel_id_str else None
+        honeypot_channel_id = GuildSettings.get(self.guild_id, HONEYPOT_CHANNEL_ID)
 
         async def save_enabled() -> None:
-            await GuildSettings.set_module_config(self.guild_id, "verification", "enabled", True)
+            await GuildSettings.set(self.guild_id, VERIFICATION_ENABLED, True)
 
         result = await lockdown_and_grandfather(
             guild, restricted_role, verified_role, honeypot_channel_id, save_enabled=save_enabled
@@ -222,7 +234,7 @@ class VerificationSettingSelect(discord.ui.Select):
                 VerificationRoleConfigSelect(
                     self.guild_id,
                     self.parent_view,
-                    "restricted_role_id",
+                    VERIFICATION_RESTRICTED_ROLE_ID,
                     "ui.verification_select_restricted_role",
                 ),
                 self.parent_view,
@@ -237,7 +249,7 @@ class VerificationSettingSelect(discord.ui.Select):
                 VerificationRoleConfigSelect(
                     self.guild_id,
                     self.parent_view,
-                    "verified_role_id",
+                    VERIFICATION_VERIFIED_ROLE_ID,
                     "ui.verification_select_verified_role",
                 ),
                 self.parent_view,
@@ -252,7 +264,7 @@ class VerificationSettingSelect(discord.ui.Select):
                 VerificationRoleConfigSelect(
                     self.guild_id,
                     self.parent_view,
-                    "review_role_id",
+                    VERIFICATION_REVIEW_ROLE_ID,
                     "ui.verification_select_review_role",
                 ),
                 self.parent_view,
@@ -281,15 +293,14 @@ class VerificationSettingSelect(discord.ui.Select):
         """
         from features.verification.cog import VerificationButtonView
 
-        config = GuildSettings.get_module_config(self.guild_id, "verification")
-        verify_channel_id = config.get("verify_channel_id")
+        verify_channel_id = GuildSettings.get(self.guild_id, VERIFICATION_CHANNEL_ID)
         if not verify_channel_id:
             await interaction.response.send_message(
                 i18n.get_text("messages.verification_channel_required", self.guild_id), ephemeral=True
             )
             return
 
-        channel = interaction.guild.get_channel(int(verify_channel_id))
+        channel = interaction.guild.get_channel(verify_channel_id)
         if not channel:
             await interaction.response.send_message(
                 i18n.get_text("messages.verification_channel_not_found", self.guild_id), ephemeral=True
@@ -352,8 +363,7 @@ class VerificationSettingView(discord.ui.View):
         await self.on_back(interaction)
 
     def _create_toggle_button(self) -> discord.ui.Button:
-        config = GuildSettings.get_module_config(self.guild_id, "verification")
-        current_state = config.get("enabled", False)
+        current_state = GuildSettings.get(self.guild_id, VERIFICATION_ENABLED)
         state_text = i18n.get_text("ui.state_on" if current_state else "ui.state_off", self.guild_id)
         button = discord.ui.Button(
             label=f"{i18n.get_text('ui.verification_toggle', self.guild_id)}: {state_text}",
@@ -370,11 +380,9 @@ class VerificationSettingView(discord.ui.View):
         Args:
             interaction: 觸發切換的互動物件
         """
-        config = GuildSettings.get_module_config(self.guild_id, "verification")
-
-        if config.get("enabled", False):
+        if GuildSettings.get(self.guild_id, VERIFICATION_ENABLED):
             # 關閉不需要確認，也不會自動復原頻道權限
-            await GuildSettings.set_module_config(self.guild_id, "verification", "enabled", False)
+            await GuildSettings.set(self.guild_id, VERIFICATION_ENABLED, False)
             updated_view = VerificationSettingView(self.guild_id, self.on_back)
             await interaction.response.edit_message(embed=updated_view.get_embed(), view=updated_view)
             status = i18n.get_text("ui.state_off", self.guild_id)
@@ -387,8 +395,8 @@ class VerificationSettingView(discord.ui.View):
             )
             return
 
-        required_keys = ["restricted_role_id", "verified_role_id", "verify_channel_id"]
-        if not all(config.get(key) for key in required_keys):
+        required_settings = (VERIFICATION_RESTRICTED_ROLE_ID, VERIFICATION_VERIFIED_ROLE_ID, VERIFICATION_CHANNEL_ID)
+        if not all(GuildSettings.get(self.guild_id, setting) for setting in required_settings):
             await interaction.response.send_message(
                 i18n.get_text("messages.verification_lockdown_incomplete", self.guild_id), ephemeral=True
             )
@@ -408,8 +416,6 @@ class VerificationSettingView(discord.ui.View):
         Returns:
             顯示目前設定狀態的 Embed
         """
-        config = GuildSettings.get_module_config(self.guild_id, "verification")
-
         embed = discord.Embed(
             title=i18n.get_text("messages.verification_panel_title", self.guild_id),
             description=i18n.get_text("messages.verification_panel_description", self.guild_id),
@@ -419,7 +425,9 @@ class VerificationSettingView(discord.ui.View):
         not_set_text = i18n.get_text("messages.value_not_set", self.guild_id)
 
         status_text = i18n.get_text(
-            "messages.status_enabled" if config.get("enabled", False) else "messages.status_disabled", self.guild_id
+            "messages.status_enabled" if GuildSettings.get(self.guild_id, VERIFICATION_ENABLED)
+            else "messages.status_disabled",
+            self.guild_id,
         )
         embed.add_field(
             name=i18n.get_text("messages.verification_status", self.guild_id),
@@ -427,28 +435,28 @@ class VerificationSettingView(discord.ui.View):
             inline=True,
         )
 
-        restricted_role_id = config.get("restricted_role_id")
+        restricted_role_id = GuildSettings.get(self.guild_id, VERIFICATION_RESTRICTED_ROLE_ID)
         embed.add_field(
             name=i18n.get_text("messages.verification_restricted_role", self.guild_id),
             value=f"<@&{restricted_role_id}>" if restricted_role_id else not_set_text,
             inline=True
         )
 
-        verified_role_id = config.get("verified_role_id")
+        verified_role_id = GuildSettings.get(self.guild_id, VERIFICATION_VERIFIED_ROLE_ID)
         embed.add_field(
             name=i18n.get_text("messages.verification_verified_role", self.guild_id),
             value=f"<@&{verified_role_id}>" if verified_role_id else not_set_text,
             inline=True
         )
 
-        verify_channel_id = config.get("verify_channel_id")
+        verify_channel_id = GuildSettings.get(self.guild_id, VERIFICATION_CHANNEL_ID)
         embed.add_field(
             name=i18n.get_text("messages.verification_channel", self.guild_id),
             value=f"<#{verify_channel_id}>" if verify_channel_id else not_set_text,
             inline=True
         )
 
-        review_role_id = config.get("review_role_id")
+        review_role_id = GuildSettings.get(self.guild_id, VERIFICATION_REVIEW_ROLE_ID)
         embed.add_field(
             name=i18n.get_text("messages.verification_review_role", self.guild_id),
             value=f"<@&{review_role_id}>" if review_role_id else not_set_text,

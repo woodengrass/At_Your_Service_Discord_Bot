@@ -1,6 +1,7 @@
 ﻿import discord
 from discord.ext import commands
 
+from core.guild_setting_definitions import HONEYPOT_CHANNEL_ID
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
@@ -54,7 +55,7 @@ class HoneypotChannelSelect(discord.ui.ChannelSelect):
             message = i18n.get_text("messages.error_channel_not_found", self.guild_id)
             await interaction.response.send_message(message, ephemeral=True)
             return
-        await GuildSettings.set_module_config(self.guild_id, "honeypot", "channel_id", str(channel.id))
+        await GuildSettings.set(self.guild_id, HONEYPOT_CHANNEL_ID, channel.id)
         success_message = i18n.get_text("messages.success_honeypot", self.guild_id, channel=channel.mention)
         embed = discord.Embed(
             title=i18n.get_text("messages.title_setting_success", self.guild_id),

@@ -1,8 +1,16 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from core.guild_setting_definitions import (
+    VERIFICATION_ENABLED,
+    VERIFICATION_RESTRICTED_ROLE_ID,
+    VERIFICATION_RISK_THRESHOLD,
+    VERIFICATION_VERIFIED_ROLE_ID,
+)
+from core.guild_settings import GuildSettings
 from features.verification import cog as verification_cog
 
 
@@ -29,6 +37,7 @@ class FakeReviewMember:
 @pytest.mark.asyncio
 async def test_approve_member_does_not_update_status_when_role_change_fails(
     monkeypatch: pytest.MonkeyPatch,
+    settings_database: Path,
 ) -> None:
     """移除待驗證身分組失敗時，應回復已新增身分組且不得寫入 approved。"""
     restricted_role = object()
@@ -48,10 +57,11 @@ async def test_approve_member_does_not_update_status_when_role_change_fails(
     monkeypatch.setattr(verification_cog.i18n, "get_text", MagicMock(return_value="approved"))
 
     verification = object.__new__(verification_cog.Verification)
+    await GuildSettings.set(guild.id, VERIFICATION_RESTRICTED_ROLE_ID, 1)
+    await GuildSettings.set(guild.id, VERIFICATION_VERIFIED_ROLE_ID, 2)
     result = await verification._approve_member(
         guild,
         member,
-        {"restricted_role_id": 1, "verified_role_id": 2},
         "verification_auto_approved",
     )
 
@@ -67,6 +77,7 @@ async def test_approve_member_does_not_update_status_when_role_change_fails(
 @pytest.mark.asyncio
 async def test_approve_member_updates_status_only_after_roles_succeed(
     monkeypatch: pytest.MonkeyPatch,
+    settings_database: Path,
 ) -> None:
     """身分組操作完整成功後，才應更新狀態並新增稽核紀錄。"""
     restricted_role = object()
@@ -86,10 +97,11 @@ async def test_approve_member_updates_status_only_after_roles_succeed(
     monkeypatch.setattr(verification_cog.i18n, "get_text", MagicMock(return_value="approved"))
 
     verification = object.__new__(verification_cog.Verification)
+    await GuildSettings.set(guild.id, VERIFICATION_RESTRICTED_ROLE_ID, 1)
+    await GuildSettings.set(guild.id, VERIFICATION_VERIFIED_ROLE_ID, 2)
     result = await verification._approve_member(
         guild,
         member,
-        {"restricted_role_id": 1, "verified_role_id": 2},
         "verification_auto_approved",
     )
 
@@ -101,6 +113,7 @@ async def test_approve_member_updates_status_only_after_roles_succeed(
 @pytest.mark.asyncio
 async def test_open_review_channel_cleans_up_when_message_send_fails(
     monkeypatch: pytest.MonkeyPatch,
+    settings_database: Path,
 ) -> None:
     """審核訊息發送失敗時，應刪除新頻道並把建立中狀態復原。"""
     review_channel = SimpleNamespace(
@@ -128,7 +141,7 @@ async def test_open_review_channel_cleans_up_when_message_send_fails(
     monkeypatch.setattr(verification_cog.i18n, "get_text", MagicMock(return_value="text"))
 
     verification = object.__new__(verification_cog.Verification)
-    result = await verification._open_review_channel(guild, member, {})
+    result = await verification._open_review_channel(guild, member)
 
     assert result is None
     review_channel.delete.assert_awaited_once()
@@ -139,6 +152,7 @@ async def test_open_review_channel_cleans_up_when_message_send_fails(
 @pytest.mark.asyncio
 async def test_human_check_recovers_missing_entry_with_restricted_role(
     monkeypatch: pytest.MonkeyPatch,
+    settings_database: Path,
 ) -> None:
     """
     Bot 離線期間加入且沒有紀錄的未驗證成員點擊按鈕時，應補上待驗證身分組與 pending 紀錄。
@@ -160,12 +174,10 @@ async def test_human_check_recovers_missing_entry_with_restricted_role(
     monkeypatch.setattr(verification_cog.i18n, "get_text", MagicMock(return_value="text"))
 
     verification = object.__new__(verification_cog.Verification)
-    verification.get_config = MagicMock(return_value={
-        "enabled": True,
-        "restricted_role_id": 1,
-        "verified_role_id": 2,
-        "risk_threshold": 2,
-    })
+    await GuildSettings.set(interaction.guild.id, VERIFICATION_ENABLED, True)
+    await GuildSettings.set(interaction.guild.id, VERIFICATION_RESTRICTED_ROLE_ID, 1)
+    await GuildSettings.set(interaction.guild.id, VERIFICATION_VERIFIED_ROLE_ID, 2)
+    await GuildSettings.set(interaction.guild.id, VERIFICATION_RISK_THRESHOLD, 2)
 
     await verification._handle_human_check(interaction)
 
@@ -175,7 +187,10 @@ async def test_human_check_recovers_missing_entry_with_restricted_role(
 
 
 @pytest.mark.asyncio
-async def test_human_check_preserves_unrecorded_verified_member(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_human_check_preserves_unrecorded_verified_member(
+    monkeypatch: pytest.MonkeyPatch,
+    settings_database: Path,
+) -> None:
     """
     沒有紀錄但已具已驗證身分組的成員不應被降為待驗證或重建 pending 紀錄。
     """
@@ -194,11 +209,9 @@ async def test_human_check_preserves_unrecorded_verified_member(monkeypatch: pyt
     monkeypatch.setattr(verification_cog.i18n, "get_text", MagicMock(return_value="approved"))
 
     verification = object.__new__(verification_cog.Verification)
-    verification.get_config = MagicMock(return_value={
-        "enabled": True,
-        "restricted_role_id": 1,
-        "verified_role_id": 2,
-    })
+    await GuildSettings.set(interaction.guild.id, VERIFICATION_ENABLED, True)
+    await GuildSettings.set(interaction.guild.id, VERIFICATION_RESTRICTED_ROLE_ID, 1)
+    await GuildSettings.set(interaction.guild.id, VERIFICATION_VERIFIED_ROLE_ID, 2)
 
     await verification._handle_human_check(interaction)
 
@@ -210,6 +223,7 @@ async def test_human_check_preserves_unrecorded_verified_member(monkeypatch: pyt
 @pytest.mark.asyncio
 async def test_human_check_does_not_create_entry_when_restricted_role_addition_fails(
     monkeypatch: pytest.MonkeyPatch,
+    settings_database: Path,
 ) -> None:
     """
     補發待驗證身分組失敗時不得建立 pending 紀錄，避免未受限制的成員被視為驗證中。
@@ -229,11 +243,9 @@ async def test_human_check_does_not_create_entry_when_restricted_role_addition_f
     monkeypatch.setattr(verification_cog.i18n, "get_text", MagicMock(return_value="role error"))
 
     verification = object.__new__(verification_cog.Verification)
-    verification.get_config = MagicMock(return_value={
-        "enabled": True,
-        "restricted_role_id": 1,
-        "verified_role_id": 2,
-    })
+    await GuildSettings.set(interaction.guild.id, VERIFICATION_ENABLED, True)
+    await GuildSettings.set(interaction.guild.id, VERIFICATION_RESTRICTED_ROLE_ID, 1)
+    await GuildSettings.set(interaction.guild.id, VERIFICATION_VERIFIED_ROLE_ID, 2)
 
     await verification._handle_human_check(interaction)
 

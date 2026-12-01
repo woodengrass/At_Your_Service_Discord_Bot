@@ -3,6 +3,7 @@
 import discord
 from discord.ext import commands
 
+from core.guild_setting_definitions import DELETE_LOG_ENABLED, LOG_CHANNEL_ID
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 
@@ -30,15 +31,14 @@ class DeleteListener(commands.Cog):
 
         guild_id = message.guild.id
 
-        delete_log_config = GuildSettings.get_module_config(guild_id, "delete_log")
-        if not delete_log_config.get("enabled", False):
+        if not GuildSettings.get(guild_id, DELETE_LOG_ENABLED):
             return
 
-        announcement_channel_id = GuildSettings.get_log_channel(guild_id)
+        announcement_channel_id = GuildSettings.get(guild_id, LOG_CHANNEL_ID)
         if not announcement_channel_id:
             return
         try:
-            channel = message.guild.get_channel(int(announcement_channel_id))
+            channel = message.guild.get_channel(announcement_channel_id)
             if not channel:
                 return
 
@@ -67,4 +67,3 @@ class DeleteListener(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(DeleteListener(bot))
-

@@ -2,6 +2,7 @@
 
 import discord
 
+from core.guild_setting_definitions import DELETE_LOG_ENABLED
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
@@ -18,7 +19,7 @@ class DeleteLogToggleView(discord.ui.View):
         super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
         self.guild_id = guild_id
         self.parent_view = parent_view
-        current_state = GuildSettings.get_module_config(guild_id, "delete_log").get("enabled", False)
+        current_state = GuildSettings.get(guild_id, DELETE_LOG_ENABLED)
         state_text = i18n.get_text("ui.state_on" if current_state else "ui.state_off", guild_id)
         toggle_button = discord.ui.Button(
             label=f"{i18n.get_text('ui.toggle_delete_log', guild_id)}: {state_text}",
@@ -34,9 +35,9 @@ class DeleteLogToggleView(discord.ui.View):
         self.add_item(back_button)
 
     async def toggle_log(self, interaction: discord.Interaction) -> None:
-        current_state = GuildSettings.get_module_config(self.guild_id, "delete_log").get("enabled", False)
+        current_state = GuildSettings.get(self.guild_id, DELETE_LOG_ENABLED)
         new_state = not current_state
-        await GuildSettings.set_module_config(self.guild_id, "delete_log", "enabled", new_state)
+        await GuildSettings.set(self.guild_id, DELETE_LOG_ENABLED, new_state)
         status = i18n.get_text("messages.status_enabled" if new_state else "messages.status_disabled", self.guild_id)
         toggle_message = i18n.get_text("messages.toggle_log", self.guild_id, status=status)
         await interaction.response.edit_message(embed=self.parent_view.get_embed(), view=self.parent_view)
@@ -44,5 +45,4 @@ class DeleteLogToggleView(discord.ui.View):
 
     async def back_to_main(self, interaction: discord.Interaction) -> None:
         await interaction.response.edit_message(embed=self.parent_view.get_embed(), view=self.parent_view)
-
 

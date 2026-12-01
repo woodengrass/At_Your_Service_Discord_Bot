@@ -2,7 +2,8 @@
 
 import discord
 
-from core.guild_settings import GuildSettings
+from core.guild_setting_definitions import LOG_CHANNEL_ID, WHITELIST
+from core.guild_settings import GuildSettings, SettingsOverview
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
 from features.delete_log.panel import DeleteLogToggleView
@@ -11,7 +12,7 @@ from features.people_counting.panel import PeopleCountChannelSelect
 logger = logging.getLogger(__name__)
 
 
-def format_config_embed(guild_id: int, data: dict) -> discord.Embed:
+def format_config_embed(guild_id: int, data: SettingsOverview) -> discord.Embed:
     """
     將伺服器設定資料轉換為可讀的設定總覽 Embed。
 
@@ -60,7 +61,7 @@ def format_config_embed(guild_id: int, data: dict) -> discord.Embed:
                     inline=False,
                 )
             else:
-                if key == "whitelist":
+                if key == WHITELIST.key:
                     continue
 
                 display_value = str(value)
@@ -100,7 +101,7 @@ class AnnouncementChannelSelect(discord.ui.ChannelSelect):
             await interaction.response.send_message(error_message, ephemeral=True)
             return
 
-        await GuildSettings.set_log_channel(self.guild_id, str(channel.id))
+        await GuildSettings.set(self.guild_id, LOG_CHANNEL_ID, channel.id)
 
         success_message = i18n.get_text("messages.success_announcement", self.guild_id)
         embed = discord.Embed(
@@ -217,7 +218,7 @@ class ServerSettingSelect(discord.ui.Select):
             await handler(interaction)
 
     async def _handle_view_config(self, interaction: discord.Interaction) -> None:
-        data = GuildSettings.get_guild_data(self.guild_id)
+        data = GuildSettings.get_overview(self.guild_id)
         embed = format_config_embed(self.guild_id, data)
         await interaction.response.edit_message(embed=embed, view=self.parent_view)
 
@@ -277,7 +278,5 @@ class ServerSettingView(discord.ui.View):
         Returns:
             伺服器設定總覽 Embed
         """
-        return format_config_embed(self.guild_id, GuildSettings.get_guild_data(self.guild_id))
-
-
+        return format_config_embed(self.guild_id, GuildSettings.get_overview(self.guild_id))
 

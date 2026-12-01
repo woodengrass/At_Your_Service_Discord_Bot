@@ -8,7 +8,14 @@ from discord.ext import commands, tasks
 
 from core.audit_log_repository import add_log_entry
 from core.config import CONFIG
-from core.guild_setting_definitions import ANTI_SPAM_MULTI_CHANNEL, ANTI_SPAM_SAME_CHANNEL
+from core.guild_setting_definitions import (
+    ANTI_SPAM_ALLOWED_CHANNEL_IDS,
+    ANTI_SPAM_ENABLED,
+    ANTI_SPAM_MULTI_CHANNEL,
+    ANTI_SPAM_SAME_CHANNEL,
+    LOG_CHANNEL_ID,
+    WHITELIST,
+)
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 
@@ -22,8 +29,6 @@ SPAM_SAME_CHANNEL_THRESHOLD = spam_config.get("same_channel_threshold", 5)  # �
 TIMEOUT_HOURS = spam_config.get("timeout_hours", 240)
 TIMEOUT_DURATION = datetime.timedelta(hours=TIMEOUT_HOURS)
 CLEANUP_INTERVAL = spam_config.get("cleanup_interval_minutes", 30)
-
-ALLOWED_CHANNEL_IDS_KEY = "allowed_channel_ids"
 
 
 class AntiSpam(commands.Cog):
@@ -54,10 +59,9 @@ class AntiSpam(commands.Cog):
         Returns:
             True 表示使用者在白名單中
         """
-        whitelist = GuildSettings.get_whitelist(guild_id)
-        return str(user_id) in whitelist
+        return user_id in GuildSettings.get(guild_id, WHITELIST)
 
-    def get_announcement_channel(self, guild_id: int) -> str | None:
+    def get_announcement_channel(self, guild_id: int) -> int | None:
         """
         取得伺服器的公告日誌頻道 ID。
 
@@ -65,23 +69,9 @@ class AntiSpam(commands.Cog):
             guild_id: 伺服器 ID
 
         Returns:
-            頻道 ID 字串，若尚未設定則回傳 None
+            頻道 ID，若尚未設定則回傳 None
         """
-        return GuildSettings.get_log_channel(guild_id)
-
-    def is_allowed_channel(self, channel_id: int, module_config: dict) -> bool:
-        """
-        檢查指定頻道是否被設定為防洗版允許頻道。
-
-        Args:
-            channel_id: 頻道 ID
-            module_config: 防洗版模組設定
-
-        Returns:
-            True 表示該頻道不受防洗版偵測約束
-        """
-        allowed_channel_ids = module_config.get(ALLOWED_CHANNEL_IDS_KEY, [])
-        return str(channel_id) in {str(allowed_channel_id) for allowed_channel_id in allowed_channel_ids}
+        return GuildSettings.get(guild_id, LOG_CHANNEL_ID)
 
     @tasks.loop(minutes=CLEANUP_INTERVAL)
     async def cleanup_task(self) -> None:
@@ -109,20 +99,20 @@ class AntiSpam(commands.Cog):
         if message.author.bot or not message.guild:
             return
 
-        module_config = GuildSettings.get_module_config(message.guild.id, "anti_spam")
+        guild_id = message.guild.id
 
-        if not module_config.get("enabled", True):
+        if not GuildSettings.get(guild_id, ANTI_SPAM_ENABLED):
             return
 
-        if self.is_allowed_channel(message.channel.id, module_config):
+        if message.channel.id in GuildSettings.get(guild_id, ANTI_SPAM_ALLOWED_CHANNEL_IDS):
             return
 
         if self.is_whitelisted(message.author.id, message.guild.id):
             return
 
         # 取得細項開關 (優先讀取 DB，若無則使用全域預設值)
-        enable_multi = ANTI_SPAM_MULTI_CHANNEL.resolve(module_config)
-        enable_same = ANTI_SPAM_SAME_CHANNEL.resolve(module_config)
+        enable_multi = GuildSettings.get(guild_id, ANTI_SPAM_MULTI_CHANNEL)
+        enable_same = GuildSettings.get(guild_id, ANTI_SPAM_SAME_CHANNEL)
 
         if not enable_multi and not enable_same:
             return  # 如果兩個子功能都關閉，就不用記錄了
@@ -251,7 +241,7 @@ class AntiSpam(commands.Cog):
         # 3. 獨立紀錄 Log
         announcement_id = self.get_announcement_channel(guild.id)
         if announcement_id:
-            channel = guild.get_channel(int(announcement_id))
+            channel = guild.get_channel(announcement_id)
             if channel:
                 content_preview = message.content[:100].replace("`", "ˋ")
 

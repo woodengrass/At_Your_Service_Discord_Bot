@@ -4,6 +4,7 @@ import discord
 from discord.ext import commands, tasks
 
 from core.audit_log_repository import add_log_entry
+from core.guild_setting_definitions import HONEYPOT_CHANNEL_ID, LOG_CHANNEL_ID, WHITELIST
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 
@@ -75,16 +76,12 @@ class HoneypotMonitor(commands.Cog):
 
         guild_id = message.guild.id
 
-        honeypot_config = GuildSettings.get_module_config(guild_id, "honeypot")
-        honeypot_id_str = honeypot_config.get("channel_id")
-
-        if not honeypot_id_str:
+        honeypot_id = GuildSettings.get(guild_id, HONEYPOT_CHANNEL_ID)
+        if not honeypot_id:
             return
 
-        honeypot_id = int(honeypot_id_str)
-
-        announcement_id = GuildSettings.get_log_channel(guild_id)
-        if str(message.author.id) in GuildSettings.get_whitelist(guild_id):
+        announcement_id = GuildSettings.get(guild_id, LOG_CHANNEL_ID)
+        if message.author.id in GuildSettings.get(guild_id, WHITELIST):
             return
 
         bot_member = message.guild.me
@@ -103,7 +100,7 @@ class HoneypotMonitor(commands.Cog):
                 logger.error(f"刪除蜜罐訊息失敗：{e}", exc_info=True)
 
             if announcement_id:
-                await self._announce_violation(int(announcement_id), message.author, message.content, guild_id)
+                await self._announce_violation(announcement_id, message.author, message.content, guild_id)
 
             if (
                 bot_member.guild_permissions.ban_members
@@ -124,7 +121,7 @@ class HoneypotMonitor(commands.Cog):
                 logger.error(f"刪除重複違規訊息失敗：{e}", exc_info=True)
 
             if announcement_id:
-                await self._announce_violation(int(announcement_id), message.author, message.content, guild_id)
+                await self._announce_violation(announcement_id, message.author, message.content, guild_id)
 
             if (
                 bot_member.guild_permissions.ban_members
@@ -169,4 +166,3 @@ class HoneypotMonitor(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(HoneypotMonitor(bot))
-

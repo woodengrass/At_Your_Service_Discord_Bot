@@ -1,5 +1,6 @@
 import discord
 
+from core.guild_setting_definitions import LINK_CHECKER_ENABLED, LINK_CHECKER_IMAGE_HASH, LINK_CHECKER_QR_CODE, Setting
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
@@ -22,44 +23,22 @@ class LinkCheckerToggleView(discord.ui.View):
         依目前設定重建三個切換按鈕。
         """
         self.clear_items()
-        config = GuildSettings.get_module_config(self.guild_id, "link_checker")
-        master_enabled = config.get("enabled", False)
-        qr_code_enabled = config.get("qr_code_enabled", True)
-        image_hash_enabled = config.get("image_hash_enabled", True)
-
-        self.add_item(self._create_toggle_button("master", master_enabled))
-        self.add_item(self._create_toggle_button("qr_code", qr_code_enabled))
-        self.add_item(self._create_toggle_button("image_hash", image_hash_enabled))
+        self.add_item(self._create_toggle_button("master", LINK_CHECKER_ENABLED, "ui.link_checker_enable"))
+        self.add_item(self._create_toggle_button("qr_code", LINK_CHECKER_QR_CODE, "ui.link_checker_qr"))
+        self.add_item(self._create_toggle_button("image_hash", LINK_CHECKER_IMAGE_HASH, "ui.link_checker_image_hash"))
         self._add_back_button()
 
-    def _create_toggle_button(self, config_key: str, current_state: bool) -> discord.ui.Button:
-        """
-        建立單一切換按鈕。
-
-        Args:
-            config_key: 對應的開關識別字串（master/qr_code/image_hash）
-            current_state: 目前的開關狀態
-
-        Returns:
-            設定好樣式與回呼的按鈕元件
-        """
+    def _create_toggle_button(self, custom_id: str, setting: Setting[bool], label_key: str) -> discord.ui.Button:
+        current_state = GuildSettings.get(self.guild_id, setting)
         style = discord.ButtonStyle.success if current_state else discord.ButtonStyle.danger
         state_text = i18n.get_text("ui.state_on" if current_state else "ui.state_off", self.guild_id)
 
-        if config_key == "master":
-            label_key = "ui.link_checker_enable"
-        elif config_key == "qr_code":
-            label_key = "ui.link_checker_qr"
-        else:
-            label_key = "ui.link_checker_image_hash"
-
         label = f"{i18n.get_text(label_key, self.guild_id)}: {state_text}"
-        button = discord.ui.Button(label=label, style=style, custom_id=config_key)
+        button = discord.ui.Button(label=label, style=style, custom_id=custom_id)
 
         async def callback(interaction: discord.Interaction) -> None:
             new_state = not current_state
-            db_key_map = {"master": "enabled", "qr_code": "qr_code_enabled", "image_hash": "image_hash_enabled"}
-            await GuildSettings.set_module_config(self.guild_id, "link_checker", db_key_map[config_key], new_state)
+            await GuildSettings.set(self.guild_id, setting, new_state)
             self.update_buttons()
             await interaction.response.edit_message(view=self)
             feature = i18n.get_text(label_key, self.guild_id)

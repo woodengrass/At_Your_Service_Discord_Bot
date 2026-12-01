@@ -7,6 +7,7 @@ from discord.ext import commands, tasks
 
 from core.audit_log_repository import add_log_entry
 from core.config import CONFIG
+from core.guild_setting_definitions import ANTI_RAID_ENABLED, LOG_CHANNEL_ID
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 
@@ -45,8 +46,7 @@ class AntiRaid(commands.Cog):
         Returns:
             True 表示已啟用
         """
-        config = GuildSettings.get_module_config(guild_id, "anti_raid")
-        return config.get("enabled", False)
+        return GuildSettings.get(guild_id, ANTI_RAID_ENABLED)
 
     @tasks.loop(minutes=10)
     async def cleanup_task(self) -> None:
@@ -108,11 +108,11 @@ class AntiRaid(commands.Cog):
         # 炸群警示是伺服器層級事件，沒有單一對應的使用者，user_id 用 0 作為佔位值
         await add_log_entry(guild.id, 0, "raid_alert", f"{JOIN_WINDOW_SECONDS} 秒內加入 {join_count} 人")
 
-        announcement_id = GuildSettings.get_log_channel(guild.id)
+        announcement_id = GuildSettings.get(guild.id, LOG_CHANNEL_ID)
         if not announcement_id:
             return
 
-        channel = guild.get_channel(int(announcement_id))
+        channel = guild.get_channel(announcement_id)
         if not channel:
             return
 
@@ -127,4 +127,3 @@ class AntiRaid(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(AntiRaid(bot))
-

@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -5,6 +6,8 @@ import discord
 import pytest
 
 from core.config import CONFIG
+from core.guild_setting_definitions import ANTI_SPAM_ALLOWED_CHANNEL_IDS, ANTI_SPAM_ENABLED, WHITELIST
+from core.guild_settings import GuildSettings
 from features.anti_spam import cog as anti_spam_cog
 from features.anti_spam.cog import AntiSpam
 from features.anti_spam.panel import AntiSpamToggleView
@@ -58,15 +61,12 @@ async def test_unset_subswitches_display_the_enforced_global_default(
 
 
 @pytest.mark.asyncio
-async def test_allowed_channel_is_not_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_allowed_channel_is_not_recorded(settings_database: Path) -> None:
     """
     允許頻道中的訊息不應進入防洗版歷史紀錄。
     """
-    settings = SimpleNamespace(
-        get_module_config=lambda guild_id, module_name: {"enabled": True, "allowed_channel_ids": ["300"]},
-        get_whitelist=lambda guild_id: [],
-    )
-    monkeypatch.setattr(anti_spam_cog, "GuildSettings", settings)
+    await GuildSettings.set(100, ANTI_SPAM_ENABLED, True)
+    await GuildSettings.set(100, ANTI_SPAM_ALLOWED_CHANNEL_IDS, (300,))
     cog = object.__new__(AntiSpam)
     cog.message_history = {}
 
@@ -76,15 +76,12 @@ async def test_allowed_channel_is_not_recorded(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.asyncio
-async def test_non_allowed_channel_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_non_allowed_channel_is_recorded(settings_database: Path) -> None:
     """
     非允許頻道仍應依原本流程被防洗版歷史紀錄追蹤。
     """
-    settings = SimpleNamespace(
-        get_module_config=lambda guild_id, module_name: {"enabled": True, "allowed_channel_ids": ["300"]},
-        get_whitelist=lambda guild_id: [],
-    )
-    monkeypatch.setattr(anti_spam_cog, "GuildSettings", settings)
+    await GuildSettings.set(100, ANTI_SPAM_ENABLED, True)
+    await GuildSettings.set(100, ANTI_SPAM_ALLOWED_CHANNEL_IDS, (300,))
     cog = object.__new__(AntiSpam)
     cog.message_history = {}
 
@@ -95,15 +92,12 @@ async def test_non_allowed_channel_is_recorded(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.asyncio
-async def test_whitelisted_user_is_not_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_whitelisted_user_is_not_recorded(settings_database: Path) -> None:
     """
     共用白名單中的使用者不應進入防洗版歷史紀錄。
     """
-    settings = SimpleNamespace(
-        get_module_config=lambda guild_id, module_name: {"enabled": True},
-        get_whitelist=lambda guild_id: ["200"],
-    )
-    monkeypatch.setattr(anti_spam_cog, "GuildSettings", settings)
+    await GuildSettings.set(100, ANTI_SPAM_ENABLED, True)
+    await GuildSettings.set(100, WHITELIST, (200,))
     cog = object.__new__(AntiSpam)
     cog.message_history = {}
 
@@ -133,24 +127,20 @@ def _make_repeat_message(guild_id: int, channel_id: int, user_id: int) -> Simple
 
 
 @pytest.mark.asyncio
-async def test_same_user_across_guilds_does_not_share_spam_count(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_same_user_across_guilds_does_not_share_spam_count(settings_database: Path) -> None:
     """
     保護文件記載的 (guild_id, user_id) key 設計：訊息追蹤字典必須以
     (guild_id, user_id) 為 key，而不能只用 user_id。若只用 user_id 為 key，
     同一使用者在不同伺服器的重複訊息會被誤加總，導致在伺服器 B 才發第一則
     訊息就被誤判為洗版而觸發處置——這是修過的真實 bug，不得改回。
     """
-    settings = SimpleNamespace(
-        get_module_config=lambda guild_id, module_name: {"enabled": True},
-        get_whitelist=lambda guild_id: [],
-    )
-    monkeypatch.setattr(anti_spam_cog, "GuildSettings", settings)
-
     cog = object.__new__(AntiSpam)
     cog.message_history = {}
     cog.take_action = AsyncMock()
 
     guild_a, guild_b, user_id, channel_id = 100, 500, 200, 301
+    await GuildSettings.set(guild_a, ANTI_SPAM_ENABLED, True)
+    await GuildSettings.set(guild_b, ANTI_SPAM_ENABLED, True)
     threshold = anti_spam_cog.SPAM_SAME_CHANNEL_THRESHOLD
 
     # 使用者在伺服器 A 累積到門檻減一，尚未觸發。

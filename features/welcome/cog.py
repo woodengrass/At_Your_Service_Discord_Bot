@@ -5,6 +5,13 @@ from discord import app_commands
 from discord.app_commands import locale_str
 from discord.ext import commands
 
+from core.guild_setting_definitions import (
+    WELCOME_AVATAR,
+    WELCOME_CHANNEL_ID,
+    WELCOME_DESCRIPTION,
+    WELCOME_FOOTER,
+    WELCOME_TITLE,
+)
 from core.guild_settings import GuildSettings
 from features.welcome.panel import WelcomeSettingView
 
@@ -46,22 +53,19 @@ class WelcomeListener(commands.Cog):
             member: 加入伺服器的成員物件
         """
         guild_id = member.guild.id
-        welcome_config = GuildSettings.get_module_config(guild_id, "welcome")
-
         # 確認頻道已設定
-        channel_id_str = welcome_config.get("channel_id")
-        if not channel_id_str:
+        channel_id = GuildSettings.get(guild_id, WELCOME_CHANNEL_ID)
+        if not channel_id:
             return
 
-        channel = member.guild.get_channel(int(channel_id_str))
+        channel = member.guild.get_channel(channel_id)
         if not channel:
             return
 
-        # 讀取設定檔 (兼容舊版設定檔)
-        raw_title = welcome_config.get("title", "")
-        raw_desc = welcome_config.get("desc", welcome_config.get("message", ""))
-        raw_footer = welcome_config.get("footer", "")
-        show_avatar = welcome_config.get("avatar", True)
+        raw_title = GuildSettings.get(guild_id, WELCOME_TITLE)
+        raw_desc = GuildSettings.get(guild_id, WELCOME_DESCRIPTION)
+        raw_footer = GuildSettings.get(guild_id, WELCOME_FOOTER)
+        show_avatar = GuildSettings.get(guild_id, WELCOME_AVATAR)
 
         # 若內文為空則不發送
         if not raw_desc:
@@ -106,4 +110,3 @@ class WelcomeCommands(commands.Cog):
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(WelcomeListener(bot))
     await bot.add_cog(WelcomeCommands())
-

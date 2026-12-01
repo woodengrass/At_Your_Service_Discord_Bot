@@ -6,8 +6,15 @@ import aiosqlite
 import discord
 import pytest
 
-from core.guild_settings import GuildSettings
-from core.guild_settings_repository import get_all_data
+from core.guild_setting_definitions import (
+    VERIFICATION_CHANNEL_ID,
+    VERIFICATION_ENABLED,
+    VERIFICATION_RESTRICTED_ROLE_ID,
+    VERIFICATION_REVIEW_ROLE_ID,
+    VERIFICATION_VERIFIED_ROLE_ID,
+    Setting,
+)
+from core.guild_settings import GuildSettings, SettingsManager
 from features.verification import panel
 
 
@@ -21,29 +28,29 @@ def _make_interaction() -> SimpleNamespace:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("config_key", "placeholder_key"),
+    ("setting", "placeholder_key"),
     [
-        ("restricted_role_id", "ui.verification_select_restricted_role"),
-        ("verified_role_id", "ui.verification_select_verified_role"),
-        ("review_role_id", "ui.verification_select_review_role"),
+        (VERIFICATION_RESTRICTED_ROLE_ID, "ui.verification_select_restricted_role"),
+        (VERIFICATION_VERIFIED_ROLE_ID, "ui.verification_select_verified_role"),
+        (VERIFICATION_REVIEW_ROLE_ID, "ui.verification_select_review_role"),
     ],
 )
 async def test_role_config_select_updates_requested_config_key(
-    monkeypatch: pytest.MonkeyPatch,
-    config_key: str,
+    settings_database: Path,
+    setting: Setting[int | None],
     placeholder_key: str,
 ) -> None:
     """身分組選擇器應只更新建構子指定的驗證設定欄位。"""
     parent_view = MagicMock()
-    role_select = panel.VerificationRoleConfigSelect(100, parent_view, config_key, placeholder_key)
+    role_select = panel.VerificationRoleConfigSelect(100, parent_view, setting, placeholder_key)
     role_select._values = [SimpleNamespace(id=200)]
-    set_module_config = AsyncMock()
-    monkeypatch.setattr(panel.GuildSettings, "set_module_config", set_module_config)
     interaction = _make_interaction()
 
     await role_select.callback(interaction)
 
-    set_module_config.assert_awaited_once_with(100, "verification", config_key, 200)
+    await GuildSettings.load_cache()
+    for role_setting in (VERIFICATION_RESTRICTED_ROLE_ID, VERIFICATION_VERIFIED_ROLE_ID, VERIFICATION_REVIEW_ROLE_ID):
+        assert GuildSettings.get(100, role_setting) == (200 if role_setting is setting else None)
     interaction.response.edit_message.assert_awaited_once_with(
         content=None, embed=parent_view.get_embed(), view=parent_view
     )
@@ -52,25 +59,24 @@ async def test_role_config_select_updates_requested_config_key(
 
 @pytest.mark.asyncio
 async def test_channel_config_select_keeps_channel_specific_config_key(
-    monkeypatch: pytest.MonkeyPatch,
+    settings_database: Path,
 ) -> None:
     """頻道選擇器應維持獨立元件型別並更新驗證頻道設定。"""
     parent_view = MagicMock()
     channel_select = panel.VerificationChannelConfigSelect(100, parent_view)
     channel_select._values = [SimpleNamespace(id=300)]
-    set_module_config = AsyncMock()
-    monkeypatch.setattr(panel.GuildSettings, "set_module_config", set_module_config)
     interaction = _make_interaction()
 
     await channel_select.callback(interaction)
 
-    set_module_config.assert_awaited_once_with(100, "verification", "verify_channel_id", 300)
+    await GuildSettings.load_cache()
+    assert GuildSettings.get(100, VERIFICATION_CHANNEL_ID) == 300
     interaction.response.edit_message.assert_awaited_once_with(
         content=None, embed=parent_view.get_embed(), view=parent_view
     )
 
 
-async def test_lockdown_restores_roles_and_permissions_when_enabled_cannot_be_saved(bot_database: Path) -> None:
+async def test_lockdown_restores_roles_and_permissions_when_enabled_cannot_be_saved(settings_database: Path) -> None:
     guild = SimpleNamespace(id=620, default_role=object())
     verified = MagicMock(id=621, guild=guild, managed=False)
     restricted = MagicMock(id=622, guild=guild, managed=False)
@@ -108,14 +114,11 @@ async def test_lockdown_restores_roles_and_permissions_when_enabled_cannot_be_sa
     guild.text_channels = [channel]
     guild.get_channel = {channel.id: channel}.get
     guild.get_role = {verified.id: verified, restricted.id: restricted}.get
-    for key, value in (
-        ("verified_role_id", verified.id),
-        ("restricted_role_id", restricted.id),
-        ("verify_channel_id", channel.id),
-        ("enabled", False),
-    ):
-        await GuildSettings.set_module_config(guild.id, "verification", key, value)
-    async with aiosqlite.connect(bot_database) as conn:
+    await GuildSettings.set(guild.id, VERIFICATION_VERIFIED_ROLE_ID, verified.id)
+    await GuildSettings.set(guild.id, VERIFICATION_RESTRICTED_ROLE_ID, restricted.id)
+    await GuildSettings.set(guild.id, VERIFICATION_CHANNEL_ID, channel.id)
+    await GuildSettings.set(guild.id, VERIFICATION_ENABLED, False)
+    async with aiosqlite.connect(settings_database) as conn:
         await conn.execute(
             """
             CREATE TRIGGER reject_enabled BEFORE INSERT ON guild_settings
@@ -138,7 +141,9 @@ async def test_lockdown_restores_roles_and_permissions_when_enabled_cannot_be_sa
     member.add_roles.assert_awaited_once()
     assert member.roles == []
     assert channel.overwrites == {guild.default_role: original}
-    assert (await get_all_data())[str(guild.id)]["modules"]["verification"]["enabled"] is False
+    reloaded = SettingsManager()
+    await reloaded.load_cache()
+    assert reloaded.get(guild.id, VERIFICATION_ENABLED) is False
     interaction.followup.send.assert_awaited_once_with(
         "驗證系統啟用失敗，本次變更已回復，系統維持停用。請檢查機器人權限與身分組階級。", ephemeral=True
     )

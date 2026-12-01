@@ -6,7 +6,14 @@ import discord
 from discord.ext import commands
 
 from core.audit_log_repository import add_log_entry
-from core.config import CONFIG
+from core.guild_setting_definitions import (
+    VERIFICATION_ENABLED,
+    VERIFICATION_NEW_ACCOUNT_DAYS,
+    VERIFICATION_RESTRICTED_ROLE_ID,
+    VERIFICATION_REVIEW_ROLE_ID,
+    VERIFICATION_RISK_THRESHOLD,
+    VERIFICATION_VERIFIED_ROLE_ID,
+)
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from features.verification.repository import (
@@ -27,11 +34,6 @@ from features.verification.repository import (
 from features.verification.service import calculate_risk_score
 
 logger = logging.getLogger(__name__)
-
-# 讀取全域設定 (預設值)
-verification_config = CONFIG.get("verification", {})
-DEFAULT_NEW_ACCOUNT_DAYS = verification_config.get("new_account_days", 7)
-DEFAULT_RISK_THRESHOLD = verification_config.get("risk_threshold", 2)
 
 HUMAN_CHECK_CUSTOM_ID = "verify:human_check"
 REVIEW_CATEGORY_NAME = "驗證審核"
@@ -127,18 +129,6 @@ class Verification(commands.Cog):
         await self._recover_incomplete_review_creations()
         self._ready_initialized = True
 
-    def get_config(self, guild_id: int) -> dict:
-        """
-        取得指定伺服器的驗證系統設定。
-
-        Args:
-            guild_id: 伺服器 ID
-
-        Returns:
-            dict，驗證系統設定內容
-        """
-        return GuildSettings.get_module_config(guild_id, "verification")
-
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
         """
@@ -147,15 +137,15 @@ class Verification(commands.Cog):
         Args:
             member: 加入的成員物件
         """
-        config = self.get_config(member.guild.id)
-        if not config.get("enabled", False):
+        guild_id = member.guild.id
+        if not GuildSettings.get(guild_id, VERIFICATION_ENABLED):
             return
 
-        restricted_role_id = config.get("restricted_role_id")
+        restricted_role_id = GuildSettings.get(guild_id, VERIFICATION_RESTRICTED_ROLE_ID)
         if not restricted_role_id:
             return
 
-        restricted_role = member.guild.get_role(int(restricted_role_id))
+        restricted_role = member.guild.get_role(restricted_role_id)
         if not restricted_role:
             logger.warning("驗證系統設定的待驗證身分組已不存在：伺服器 ID=%s", member.guild.id)
             return
@@ -167,7 +157,7 @@ class Verification(commands.Cog):
             logger.error(f"指派待驗證身分組失敗：{error}", exc_info=True)
             return
 
-        new_account_days = config.get("new_account_days", DEFAULT_NEW_ACCOUNT_DAYS)
+        new_account_days = GuildSettings.get(guild_id, VERIFICATION_NEW_ACCOUNT_DAYS)
         risk_score = calculate_risk_score(member, new_account_days)
         await set_pending(member.guild.id, member.id, risk_score)
 
@@ -246,15 +236,14 @@ class Verification(commands.Cog):
 
         entry = await get_entry(guild_id, user_id)
         if entry is None:
-            config = self.get_config(guild_id)
-            if not config.get("enabled", False):
+            if not GuildSettings.get(guild_id, VERIFICATION_ENABLED):
                 await interaction.response.send_message(
                     i18n.get_text("messages.verify_no_entry_found", guild_id), ephemeral=True
                 )
                 return
 
-            verified_role_id = config.get("verified_role_id")
-            verified_role = interaction.guild.get_role(int(verified_role_id)) if verified_role_id else None
+            verified_role_id = GuildSettings.get(guild_id, VERIFICATION_VERIFIED_ROLE_ID)
+            verified_role = interaction.guild.get_role(verified_role_id) if verified_role_id else None
             if verified_role is None:
                 logger.error("驗證系統設定的已驗證身分組不存在：伺服器 ID=%s", guild_id)
                 await interaction.response.send_message(
@@ -267,8 +256,8 @@ class Verification(commands.Cog):
                 )
                 return
 
-            restricted_role_id = config.get("restricted_role_id")
-            restricted_role = interaction.guild.get_role(int(restricted_role_id)) if restricted_role_id else None
+            restricted_role_id = GuildSettings.get(guild_id, VERIFICATION_RESTRICTED_ROLE_ID)
+            restricted_role = interaction.guild.get_role(restricted_role_id) if restricted_role_id else None
             if restricted_role is None:
                 logger.error("驗證系統設定的待驗證身分組不存在：伺服器 ID=%s", guild_id)
                 await interaction.response.send_message(
@@ -288,7 +277,7 @@ class Verification(commands.Cog):
                 return
 
             try:
-                new_account_days = config.get("new_account_days", DEFAULT_NEW_ACCOUNT_DAYS)
+                new_account_days = GuildSettings.get(guild_id, VERIFICATION_NEW_ACCOUNT_DAYS)
                 risk_score = calculate_risk_score(interaction.user, new_account_days)
                 created_pending = await create_pending(guild_id, user_id, risk_score)
                 if created_pending:
@@ -329,14 +318,12 @@ class Verification(commands.Cog):
             )
             return
 
-        config = self.get_config(guild_id)
-        risk_threshold = config.get("risk_threshold", DEFAULT_RISK_THRESHOLD)
+        risk_threshold = GuildSettings.get(guild_id, VERIFICATION_RISK_THRESHOLD)
 
         if entry["risk_score"] < risk_threshold:
             approved = await self._approve_member(
                 interaction.guild,
                 interaction.user,
-                config,
                 action_type="verification_auto_approved",
             )
             message_key = "messages.verify_success" if approved else "messages.verify_role_error"
@@ -347,7 +334,7 @@ class Verification(commands.Cog):
                     i18n.get_text("messages.verify_already_processed", guild_id), ephemeral=True
                 )
                 return
-            review_channel = await self._open_review_channel(interaction.guild, interaction.user, config)
+            review_channel = await self._open_review_channel(interaction.guild, interaction.user)
             if review_channel:
                 await interaction.response.send_message(
                     i18n.get_text("messages.verify_review_channel_opened", guild_id, channel=review_channel.mention),
@@ -358,23 +345,22 @@ class Verification(commands.Cog):
                     i18n.get_text("messages.error_unknown", guild_id), ephemeral=True
                 )
 
-    def _can_review(self, member: discord.Member, config: dict) -> bool:
+    def _can_review(self, member: discord.Member) -> bool:
         """
         判斷成員是否有權限執行審核動作：擁有伺服器管理員權限，或身上有設定好的審核人員身分組。
 
         Args:
             member: 觸發審核動作的成員物件
-            config: 驗證系統設定
 
         Returns:
             True 代表該成員可以執行審核動作
         """
         if member.guild_permissions.administrator:
             return True
-        review_role_id = config.get("review_role_id")
+        review_role_id = GuildSettings.get(member.guild.id, VERIFICATION_REVIEW_ROLE_ID)
         if not review_role_id:
             return False
-        review_role = member.guild.get_role(int(review_role_id))
+        review_role = member.guild.get_role(review_role_id)
         return review_role is not None and review_role in member.roles
 
     async def _handle_review_action(self, interaction: discord.Interaction, action: str, user_id: int) -> None:
@@ -386,8 +372,7 @@ class Verification(commands.Cog):
             action: "approve" 或 "deny"
             user_id: 被審核的使用者 ID
         """
-        config = self.get_config(interaction.guild.id)
-        if not self._can_review(interaction.user, config):
+        if not self._can_review(interaction.user):
             admin_only_message = i18n.get_text("messages.verify_review_admin_only", interaction.guild.id)
             await interaction.response.send_message(admin_only_message, ephemeral=True)
             return
@@ -399,7 +384,7 @@ class Verification(commands.Cog):
 
         if action == "approve" and member:
             approved = await self._approve_member(
-                guild, member, config, action_type="verification_manual_approved"
+                guild, member, action_type="verification_manual_approved"
             )
             if not approved:
                 await interaction.followup.send(
@@ -432,7 +417,7 @@ class Verification(commands.Cog):
             logger.error(f"關閉驗證審核頻道失敗：{error}", exc_info=True)
 
     async def _approve_member(
-        self, guild: discord.Guild, member: discord.Member, config: dict, action_type: str
+        self, guild: discord.Guild, member: discord.Member, action_type: str
     ) -> bool:
         """
         將成員從待驗證身分組轉為已驗證身分組。只有身分組操作完整成功後，
@@ -441,18 +426,17 @@ class Verification(commands.Cog):
         Args:
             guild: 伺服器物件
             member: 要放行的成員物件
-            config: 驗證系統設定
             action_type: 寫入稽核紀錄的動作類型
 
         Returns:
             True 表示身分組與驗證狀態皆處理完成；稽核紀錄失敗會另外記錄錯誤
         """
-        restricted_role_id = config.get("restricted_role_id")
-        verified_role_id = config.get("verified_role_id")
+        restricted_role_id = GuildSettings.get(guild.id, VERIFICATION_RESTRICTED_ROLE_ID)
+        verified_role_id = GuildSettings.get(guild.id, VERIFICATION_VERIFIED_ROLE_ID)
         approved_reason = i18n.get_text("messages.verification_reason_approved", guild.id)
 
-        verified_role = guild.get_role(int(verified_role_id)) if verified_role_id else None
-        restricted_role = guild.get_role(int(restricted_role_id)) if restricted_role_id else None
+        verified_role = guild.get_role(verified_role_id) if verified_role_id else None
+        restricted_role = guild.get_role(restricted_role_id) if restricted_role_id else None
         if verified_role is None or restricted_role is None:
             logger.error(
                 "驗證通過所需身分組不存在：伺服器 ID=%s，使用者 ID=%s",
@@ -530,7 +514,7 @@ class Verification(commands.Cog):
                 logger.error(f"回復已驗證身分組失敗：{error}", exc_info=True)
 
     async def _open_review_channel(
-        self, guild: discord.Guild, member: discord.Member, config: dict
+        self, guild: discord.Guild, member: discord.Member
     ) -> discord.TextChannel | None:
         """
         為高風險成員建立一個私人審核頻道（只有當事人與機器人看得到），附上審核用的通過/拒絕按鈕。
@@ -538,7 +522,6 @@ class Verification(commands.Cog):
         Args:
             guild: 伺服器物件
             member: 待審核的成員物件
-            config: 驗證系統設定
 
         Returns:
             建立好的審核頻道；若建立失敗則回傳 None
@@ -557,9 +540,9 @@ class Verification(commands.Cog):
             member: discord.PermissionOverwrite(view_channel=True, send_messages=True),
             guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True),
         }
-        review_role_id = config.get("review_role_id")
+        review_role_id = GuildSettings.get(guild.id, VERIFICATION_REVIEW_ROLE_ID)
         if review_role_id:
-            review_role = guild.get_role(int(review_role_id))
+            review_role = guild.get_role(review_role_id)
             if review_role:
                 overwrites[review_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
 
@@ -656,5 +639,4 @@ class Verification(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(Verification(bot))
-
 

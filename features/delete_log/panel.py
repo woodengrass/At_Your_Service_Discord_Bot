@@ -35,9 +35,7 @@ class DeleteLogToggleView(discord.ui.View):
         self.add_item(back_button)
 
     async def toggle_log(self, interaction: discord.Interaction) -> None:
-        current_state = GuildSettings.get(self.guild_id, DELETE_LOG_ENABLED)
-        new_state = not current_state
-        await GuildSettings.set(self.guild_id, DELETE_LOG_ENABLED, new_state)
+        new_state = await GuildSettings.toggle(self.guild_id, DELETE_LOG_ENABLED)
         status = i18n.get_text("messages.status_enabled" if new_state else "messages.status_disabled", self.guild_id)
         toggle_message = i18n.get_text("messages.toggle_log", self.guild_id, status=status)
         await interaction.response.edit_message(embed=self.parent_view.get_embed(), view=self.parent_view)
@@ -45,4 +43,3 @@ class DeleteLogToggleView(discord.ui.View):
 
     async def back_to_main(self, interaction: discord.Interaction) -> None:
         await interaction.response.edit_message(embed=self.parent_view.get_embed(), view=self.parent_view)
-

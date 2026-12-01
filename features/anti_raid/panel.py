@@ -32,8 +32,7 @@ class AntiRaidToggleView(discord.ui.View):
         button = discord.ui.Button(label=label, style=style)
 
         async def callback(interaction: discord.Interaction) -> None:
-            new_state = not is_enabled
-            await GuildSettings.set(self.guild_id, ANTI_RAID_ENABLED, new_state)
+            new_state = await GuildSettings.toggle(self.guild_id, ANTI_RAID_ENABLED)
             self.update_button()
             await interaction.response.edit_message(view=self)
             feature = i18n.get_text("ui.anti_raid_enable", self.guild_id)
@@ -59,4 +58,3 @@ class AntiRaidToggleView(discord.ui.View):
 # ==============================================================================
 #  二級選單 (Sub-Menus)
 # ==============================================================================
-

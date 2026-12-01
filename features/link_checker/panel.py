@@ -37,8 +37,7 @@ class LinkCheckerToggleView(discord.ui.View):
         button = discord.ui.Button(label=label, style=style, custom_id=custom_id)
 
         async def callback(interaction: discord.Interaction) -> None:
-            new_state = not current_state
-            await GuildSettings.set(self.guild_id, setting, new_state)
+            new_state = await GuildSettings.toggle(self.guild_id, setting)
             self.update_buttons()
             await interaction.response.edit_message(view=self)
             feature = i18n.get_text(label_key, self.guild_id)

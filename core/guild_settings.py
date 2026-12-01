@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from copy import deepcopy
 from typing import TypedDict, TypeVar
 
@@ -34,19 +35,31 @@ class SettingsManager:
         await guild_settings_repository.set_value(guild_id, setting, value)
         self._cache_value(guild_id, setting, value)
 
+    async def toggle(self, guild_id: int, setting: Setting[bool]) -> bool:
+        value, _ = await self._update(guild_id, setting, lambda current: not current)
+        return value
+
     async def add_whitelist(self, guild_id: int, user_id: int) -> bool:
-        ids = self.get(guild_id, WHITELIST)
-        if user_id in ids:
-            return False
-        await self.set(guild_id, WHITELIST, (*ids, user_id))
-        return True
+        _, changed = await self._update(
+            guild_id, WHITELIST, lambda ids: ids if user_id in ids else (*ids, user_id),
+        )
+        return changed
 
     async def remove_whitelist(self, guild_id: int, user_id: int) -> bool:
-        ids = self.get(guild_id, WHITELIST)
-        if user_id not in ids:
-            return False
-        await self.set(guild_id, WHITELIST, tuple(member_id for member_id in ids if member_id != user_id))
-        return True
+        def remove(ids: tuple[int, ...]) -> tuple[int, ...]:
+            if user_id not in ids:
+                return ids
+            index = ids.index(user_id)
+            return ids[:index] + ids[index + 1:]
+
+        _, changed = await self._update(guild_id, WHITELIST, remove)
+        return changed
+
+    async def _update(self, guild_id: int, setting: Setting[T], update: Callable[[T], T]) -> tuple[T, bool]:
+        value, changed = await guild_settings_repository.update_value(guild_id, setting, update)
+        if changed:
+            self._cache_value(guild_id, setting, value)
+        return value, changed
 
     def _cache_value(self, guild_id: int, setting: Setting[T], value: T) -> None:
         if guild_id not in self._data:

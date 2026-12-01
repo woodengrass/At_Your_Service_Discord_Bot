@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from typing import TypeVar
 
 import aiosqlite
@@ -36,3 +37,19 @@ async def set_value(guild_id: int, setting: Setting[T], value: T) -> None:
     setting.require_registered()
     async with database_operation(write=True) as db:
         await _write_value(db, guild_id, setting, value)
+
+
+async def update_value(guild_id: int, setting: Setting[T], update: Callable[[T], T]) -> tuple[T, bool]:
+    setting.require_registered()
+    async with database_operation(write=True) as db:
+        async with db.execute(
+            "SELECT key, value_json FROM guild_settings WHERE guild_id = ? AND section = ? AND key IN (?, ?)",
+            (guild_id, setting.section, setting.key, setting.legacy_key),
+        ) as cursor:
+            values = {key: json.loads(value_json) async for key, value_json in cursor}
+        previous = setting.resolve(values)
+        value = update(previous)
+        changed = value != previous
+        if changed:
+            await _write_value(db, guild_id, setting, value)
+    return value, changed

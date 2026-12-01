@@ -158,8 +158,7 @@ class WelcomeSettingView(discord.ui.View):
 
     async def _toggle_avatar(self, interaction: discord.Interaction) -> None:
         """切換歡迎訊息是否顯示使用者頭像。"""
-        new_state = not GuildSettings.get(self.guild_id, WELCOME_AVATAR)
-        await GuildSettings.set(self.guild_id, WELCOME_AVATAR, new_state)
+        new_state = await GuildSettings.toggle(self.guild_id, WELCOME_AVATAR)
         updated_view = WelcomeSettingView(self.guild_id)
         await interaction.response.edit_message(embed=updated_view.get_embed(), view=updated_view)
         state = i18n.get_text("ui.state_on" if new_state else "ui.state_off", self.guild_id)

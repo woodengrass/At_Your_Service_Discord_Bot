@@ -7,7 +7,7 @@ from core import console_dispatcher
 from core.audit_log_repository import delete_user_logs
 from features.link_checker.service import link_checker_data
 
-HELP_TEXT = """
+HELP_TEXT = r"""
 [管理員終端機工具] 可用指令（直接在終端機輸入後按 Enter）：
   admin help                              顯示這個說明
   admin keyword list                      列出所有連結檢查可疑關鍵字
@@ -24,7 +24,8 @@ HELP_TEXT = """
 
 class AdminConsole(commands.Cog):
     """
-    機器人擁有者專用的終端機管理工具：連結檢查關鍵字黑名單管理、GDPR 稽核紀錄刪除請求。
+    機器人擁有者專用的終端機管理工具：管理連結檢查關鍵字黑名單、處理 GDPR 稽核紀錄刪除請求、
+    管理已知詐騙圖片雜湊。
     這些操作只能透過能存取機器人執行主機終端機的人執行，不透過 Discord 指令對外開放。
     """
 
@@ -41,7 +42,7 @@ class AdminConsole(commands.Cog):
 
     async def _handle_command(self, line: str) -> None:
         """
-        解析單行終端機指令（keyword/gdpr）。
+        分派單行 admin 終端機指令（help、keyword、gdpr、scamimage）。
 
         Args:
             line: 終端機輸入的一整行文字

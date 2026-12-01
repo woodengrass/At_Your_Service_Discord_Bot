@@ -24,30 +24,6 @@ async def add_log_entry(guild_id: int, user_id: int, action_type: str, reason: s
         )
 
 
-async def get_guild_logs(guild_id: int, limit: int = 50) -> list[dict]:
-    """
-    取得指定伺服器最近的稽核紀錄。
-
-    Args:
-        guild_id: 伺服器 ID
-        limit: 最多回傳幾筆，預設 50
-
-    Returns:
-        list of dict，依時間新到舊排序
-    """
-    async with database_operation() as db:
-        async with db.execute(
-            "SELECT user_id, action_type, reason, created_at FROM moderation_log "
-            "WHERE guild_id = ? ORDER BY log_id DESC LIMIT ?",
-            (guild_id, limit)
-        ) as cursor:
-            rows = await cursor.fetchall()
-    return [
-        {"user_id": user_id, "action_type": action_type, "reason": reason, "created_at": created_at}
-        for user_id, action_type, reason, created_at in rows
-    ]
-
-
 async def delete_guild_logs(guild_id: int) -> int:
     """
     刪除指定伺服器的所有稽核紀錄。機器人被踢出伺服器時應呼叫此函式，

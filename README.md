@@ -43,7 +43,7 @@
 
 ## 系統需求
 
-- Python 3.11，開發環境為 Python 3.11.9。
+- Python 3.11。
 - Discord Bot Token。
 - Groq API Key，僅 AI 功能需要。
 - Google Safe Browsing API Key，僅連結檢查需要。
@@ -122,7 +122,8 @@ GOOGLE_SAFE_BROWSING_KEY=your_google_safe_browsing_key
 | `DISCORD_BOT_TOKEN` | 必要 | 啟動 Discord Bot |
 | `GROQ_API_KEY` | 選用 | 聊天摘要及語音轉文字 |
 | `GOOGLE_SAFE_BROWSING_KEY` | 選用 | 惡意網址檢查 |
-| `BACKUP_RCLONE_REMOTE` | 選用 | 資料庫備份異地同步到 Google 雲端硬碟的 rclone 遠端名稱，見〈資料庫備份〉 |
+| `BOT_DB_PATH` | 選用 | Bot 資料庫路徑，預設為 `data/bot.db`；相對路徑以專案根目錄為準 |
+| `BACKUP_RCLONE_REMOTE` | 選用 | 設在備份程序的環境中以啟用異地同步，見〈資料庫備份〉 |
 
 `token.env` 已由 `.gitignore` 排除，請勿提交。
 
@@ -184,11 +185,11 @@ python bot.py
 
 ## 資料與日誌
 
-所有持久化資料都存在 SQLite 資料庫 `data/bot.db`（WAL 模式），包含觸發詞、連結檢查關鍵字、稽核紀錄、驗證系統紀錄、客服單與面板、自訂面板、定時提醒、伺服器設定等。部分功能（客服單、自訂面板、定時提醒、伺服器設定）額外有記憶體快取層以加速讀取，寫入時會同步更新資料庫與快取。
+所有持久化資料都存在 `BOT_DB_PATH` 指定的 SQLite 資料庫（WAL 模式，預設為 `data/bot.db`），包含觸發詞、連結檢查關鍵字、稽核紀錄、驗證系統紀錄、客服單與面板、自訂面板、定時提醒、伺服器設定等。部分功能（客服單、自訂面板、定時提醒、伺服器設定）額外有記憶體快取層以加速讀取，寫入時會同步更新資料庫與快取。
 
 | 路徑 | 內容 |
 | --- | --- |
-| `data/bot.db` | 主要資料庫（SQLite），機器人所有持久化資料 |
+| `data/bot.db` | Bot 的 SQLite 資料庫預設路徑 |
 | `logs/bot.log` | 錯誤與重要事件日誌 |
 
 日誌單檔上限 5 MB，最多保留 5 份備份，且已由 `.gitignore` 排除。日誌可能包含伺服器、頻道及使用者 ID，分享前應先移除不應公開的資訊。
@@ -197,7 +198,7 @@ SQLite 執行期檔案與舊版 JSON 資料檔皆已由 `.gitignore` 排除，�
 
 ## 資料庫備份
 
-`scripts/backup_databases.py` 提供每日排程備份，搭配選用的 Google 雲端硬碟異地同步。
+`scripts/backup_databases.py` 備份預設資料庫 `data/bot.db`，搭配選用的 Google 雲端硬碟異地同步。腳本不讀取 `BOT_DB_PATH`。
 
 ### 備份機制
 
@@ -232,23 +233,23 @@ Linux（cron，`crontab -e`）：
 1. 安裝 [rclone](https://rclone.org/downloads/)。
 2. 執行 `rclone config`，依序選擇：`n`（新遠端）→ 自訂名稱（例如 `gdrive`）→ storage 類型選 `Google Drive` → 其餘選項一路保持預設按 Enter → 「Use auto config?」選 `y`，會開啟瀏覽器登入並授權你的 Google 帳號。
 3. 執行 `rclone lsd gdrive:` 確認能列出雲端硬碟裡的資料夾，代表授權成功。
-4. 在 `token.env` 加入：
+4. 在執行備份腳本的終端機或排程環境設定以下變數。腳本不會載入 `token.env`。
 
    ```dotenv
    BACKUP_RCLONE_REMOTE=gdrive:honeypot-bot-backups
    ```
 
-5. 之後每次 `backup_databases.py` 執行，本地備份成功後會自動 `rclone copy` 整個 `backups/` 資料夾同步過去。**刻意用 `copy` 不用 `sync`**：`sync` 會把本地輪替刪掉的舊備份連雲端那份也砍掉，`copy` 只增量上傳、不刪除雲端既有檔案，異地保留多久由你自己在雲端硬碟裡管理。
+5. 腳本嘗試本地備份與輪替後，會用 `rclone copy` 上傳整個 `backups/` 資料夾。`copy` 會保留已被本地輪替移除的雲端備份，異地保留時間可獨立管理。
 6. 若同時在多台機器上跑（例如本機開發＋正式部署主機），每台機器都要各自跑一次 `rclone config`，或把設定好的 `rclone.conf` 設定檔安全地複製過去。
 
-未設定 `BACKUP_RCLONE_REMOTE`，或機器上找不到 `rclone` 執行檔時，腳本只做本地備份，不會被當成失敗。
+未設定 `BACKUP_RCLONE_REMOTE` 時會略過異地同步。若已設定遠端但找不到 `rclone` 或複製失敗，腳本仍保留本地備份，並以狀態碼 1 結束。
 
 ### 還原演練
 
 備份沒驗證過等於沒有，建議定期實際演練一次：
 
 1. 停止機器人。
-2. 用要還原的備份檔覆蓋 `data/bot.db`，並刪除殘留的 `data/bot.db-wal`、`data/bot.db-shm`（若存在）。
+2. 用備份覆蓋 `BOT_DB_PATH` 指定的資料庫（預設 `data/bot.db`），並刪除該資料庫殘留的 `-wal` 與 `-shm` 檔案（若存在）。
 3. 重新啟動機器人，確認資料完整。
 
 ## 專案結構

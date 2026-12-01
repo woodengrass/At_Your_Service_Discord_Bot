@@ -7,7 +7,7 @@ from core.database import database_operation
 
 logger = logging.getLogger(__name__)
 
-# 舊版寫死在程式碼裡的預設關鍵字，僅在資料表第一次建立、尚無任何資料時用來做初始匯入
+# 載入連結檢查時，若關鍵字資料表為空，就匯入這份預設清單。
 DEFAULT_KEYWORDS = [
     "free-nitro", "steam-gift", "discord-gift", "phishing",
     "grabber", "hack", "free-robux", "bit.ly/sus",
@@ -66,7 +66,7 @@ async def remove_keyword(keyword: str) -> bool:
 
 async def seed_default_keywords_if_empty() -> None:
     """
-    若資料表目前是空的，匯入預設的可疑關鍵字清單（僅執行一次）。
+    若資料表目前是空的，匯入預設的可疑關鍵字清單。
     """
     async with database_operation(write=True) as db:
         async with db.execute("SELECT COUNT(*) FROM link_keywords") as cursor:

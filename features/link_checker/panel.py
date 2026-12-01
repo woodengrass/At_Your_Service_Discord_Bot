@@ -1,10 +1,10 @@
 import discord
 
-from core.guild_setting_definitions import LINK_CHECKER_ENABLED, LINK_CHECKER_IMAGE_HASH, LINK_CHECKER_QR_CODE, Setting
-from core.guild_settings import GuildSettings
+from core.guild_setting_definitions import LINK_CHECKER_ENABLED, LINK_CHECKER_IMAGE_HASH, LINK_CHECKER_QR_CODE
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
 from core.ui_navigation import BackCallback
+from core.ui_setting_toggle import SettingToggleButton, TogglePanelUpdate
 
 
 class LinkCheckerToggleView(discord.ui.View):
@@ -18,37 +18,21 @@ class LinkCheckerToggleView(discord.ui.View):
         self.on_back = on_back
         self.update_buttons()
 
-    def update_buttons(self) -> None:
+    def update_buttons(self, _interaction: discord.Interaction | None = None) -> TogglePanelUpdate:
         """
         依目前設定重建三個切換按鈕。
         """
         self.clear_items()
-        self.add_item(self._create_toggle_button("master", LINK_CHECKER_ENABLED, "ui.link_checker_enable"))
-        self.add_item(self._create_toggle_button("qr_code", LINK_CHECKER_QR_CODE, "ui.link_checker_qr"))
-        self.add_item(self._create_toggle_button("image_hash", LINK_CHECKER_IMAGE_HASH, "ui.link_checker_image_hash"))
+        for custom_id, setting, label_key in (
+            ("master", LINK_CHECKER_ENABLED, "ui.link_checker_enable"),
+            ("qr_code", LINK_CHECKER_QR_CODE, "ui.link_checker_qr"),
+            ("image_hash", LINK_CHECKER_IMAGE_HASH, "ui.link_checker_image_hash"),
+        ):
+            self.add_item(SettingToggleButton(
+                self.guild_id, setting, label_key, custom_id=custom_id, panel_update=self.update_buttons,
+            ))
         self._add_back_button()
-
-    def _create_toggle_button(self, custom_id: str, setting: Setting[bool], label_key: str) -> discord.ui.Button:
-        current_state = GuildSettings.get(self.guild_id, setting)
-        style = discord.ButtonStyle.success if current_state else discord.ButtonStyle.danger
-        state_text = i18n.get_text("ui.state_on" if current_state else "ui.state_off", self.guild_id)
-
-        label = f"{i18n.get_text(label_key, self.guild_id)}: {state_text}"
-        button = discord.ui.Button(label=label, style=style, custom_id=custom_id)
-
-        async def callback(interaction: discord.Interaction) -> None:
-            new_state = await GuildSettings.toggle(self.guild_id, setting)
-            self.update_buttons()
-            await interaction.response.edit_message(view=self)
-            feature = i18n.get_text(label_key, self.guild_id)
-            status = i18n.get_text("ui.state_on" if new_state else "ui.state_off", self.guild_id)
-            await interaction.followup.send(
-                i18n.get_text("messages.setting_status_updated", self.guild_id, feature=feature, status=status),
-                ephemeral=True,
-            )
-
-        button.callback = callback
-        return button
+        return {"view": self}
 
     def _add_back_button(self) -> None:
         back_button = discord.ui.Button(

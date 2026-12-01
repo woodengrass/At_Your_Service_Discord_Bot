@@ -5,12 +5,12 @@ from core.guild_setting_definitions import (
     ANTI_SPAM_ENABLED,
     ANTI_SPAM_MULTI_CHANNEL,
     ANTI_SPAM_SAME_CHANNEL,
-    Setting,
 )
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
 from core.ui_navigation import BackCallback
+from core.ui_setting_toggle import SettingToggleButton, TogglePanelUpdate
 
 
 class AntiSpamAllowedChannelSelect(discord.ui.ChannelSelect):
@@ -115,9 +115,14 @@ class AntiSpamToggleView(discord.ui.View):
         依目前設定重建切換按鈕與允許頻道管理入口。
         """
         self.clear_items()
-        self.add_item(self._create_toggle_button("master", ANTI_SPAM_ENABLED, "ui.spam_master"))
-        self.add_item(self._create_toggle_button("multi", ANTI_SPAM_MULTI_CHANNEL, "ui.spam_multi"))
-        self.add_item(self._create_toggle_button("single", ANTI_SPAM_SAME_CHANNEL, "ui.spam_single"))
+        for custom_id, setting, label_key in (
+            ("master", ANTI_SPAM_ENABLED, "ui.spam_master"),
+            ("multi", ANTI_SPAM_MULTI_CHANNEL, "ui.spam_multi"),
+            ("single", ANTI_SPAM_SAME_CHANNEL, "ui.spam_single"),
+        ):
+            self.add_item(SettingToggleButton(
+                self.guild_id, setting, label_key, custom_id=custom_id, panel_update=self._update_toggle_panel,
+            ))
         self._add_allowed_channel_button()
         self._add_back_button()
 
@@ -173,28 +178,9 @@ class AntiSpamToggleView(discord.ui.View):
             channel_lines.append(channel.mention if channel else f"`{channel_id}`")
         return "\n".join(channel_lines)
 
-    def _create_toggle_button(self, custom_id: str, setting: Setting[bool], label_key: str) -> discord.ui.Button:
-        current_state = GuildSettings.get(self.guild_id, setting)
-        style = discord.ButtonStyle.success if current_state else discord.ButtonStyle.danger
-        state_key = "ui.state_on" if current_state else "ui.state_off"
-        state_text = i18n.get_text(state_key, self.guild_id)
-
-        label = f"{i18n.get_text(label_key, self.guild_id)}: {state_text}"
-        button = discord.ui.Button(label=label, style=style, custom_id=custom_id)
-
-        async def callback(interaction: discord.Interaction) -> None:
-            new_state = await GuildSettings.toggle(self.guild_id, setting)
-            self.update_buttons()
-            await interaction.response.edit_message(embed=self.get_embed(interaction.guild), view=self)
-            feature = i18n.get_text(label_key, self.guild_id)
-            status = i18n.get_text("ui.state_on" if new_state else "ui.state_off", self.guild_id)
-            await interaction.followup.send(
-                i18n.get_text("messages.setting_status_updated", self.guild_id, feature=feature, status=status),
-                ephemeral=True,
-            )
-
-        button.callback = callback
-        return button
+    def _update_toggle_panel(self, interaction: discord.Interaction) -> TogglePanelUpdate:
+        self.update_buttons()
+        return {"view": self, "embed": self.get_embed(interaction.guild)}
 
     def _add_allowed_channel_button(self) -> None:
         allowed_button = discord.ui.Button(

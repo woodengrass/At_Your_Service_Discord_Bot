@@ -10,6 +10,7 @@ from core.guild_setting_definitions import (
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
+from core.ui_setting_toggle import SettingToggleButton, TogglePanelUpdate
 
 
 # ==============================================================================
@@ -126,7 +127,11 @@ class WelcomeSettingView(discord.ui.View):
         super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
         self.guild_id = guild_id
         self.add_item(self._create_select())
-        self.add_item(self._create_avatar_toggle())
+        self.add_item(SettingToggleButton(
+            guild_id, WELCOME_AVATAR, "ui.toggle_welcome_avatar",
+            panel_update=self._updated_panel,
+            confirmation_key="messages.welcome_avatar_state",
+        ))
 
     def _create_select(self) -> discord.ui.Select:
         """
@@ -145,26 +150,9 @@ class WelcomeSettingView(discord.ui.View):
         select.callback = self._handle_select
         return select
 
-    def _create_avatar_toggle(self) -> discord.ui.Button:
-        """建立顯示頭像的單一切換按鈕。"""
-        current_state = GuildSettings.get(self.guild_id, WELCOME_AVATAR)
-        state_text = i18n.get_text("ui.state_on" if current_state else "ui.state_off", self.guild_id)
-        button = discord.ui.Button(
-            label=f"{i18n.get_text('ui.toggle_welcome_avatar', self.guild_id)}: {state_text}",
-            style=discord.ButtonStyle.success if current_state else discord.ButtonStyle.danger,
-        )
-        button.callback = self._toggle_avatar
-        return button
-
-    async def _toggle_avatar(self, interaction: discord.Interaction) -> None:
-        """切換歡迎訊息是否顯示使用者頭像。"""
-        new_state = await GuildSettings.toggle(self.guild_id, WELCOME_AVATAR)
+    def _updated_panel(self, _interaction: discord.Interaction) -> TogglePanelUpdate:
         updated_view = WelcomeSettingView(self.guild_id)
-        await interaction.response.edit_message(embed=updated_view.get_embed(), view=updated_view)
-        state = i18n.get_text("ui.state_on" if new_state else "ui.state_off", self.guild_id)
-        await interaction.followup.send(
-            i18n.get_text("messages.welcome_avatar_state", self.guild_id, state=state), ephemeral=True
-        )
+        return {"view": updated_view, "embed": updated_view.get_embed()}
 
     def get_embed(self) -> discord.Embed:
         """

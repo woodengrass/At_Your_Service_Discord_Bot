@@ -1,5 +1,8 @@
+import ast
 import json
+import re
 from pathlib import Path
+from string import Formatter
 from typing import Any
 
 LANGUAGES_JSON_PATH = Path(__file__).resolve().parents[2] / "locales" / "languages.json"
@@ -93,3 +96,47 @@ def test_languages_json_has_no_empty_translation_values() -> None:
     ]
 
     assert not empty_entries, "以下翻譯節點的內容為空字串：\n" + "\n".join(empty_entries)
+
+
+def _format_fields(template: str) -> set[str]:
+    fields = set()
+    for _, field, spec, _ in Formatter().parse(template):
+        if field is not None:
+            fields.add(re.split(r"[.\[]", field, maxsplit=1)[0])
+            fields.update(_format_fields(spec))
+    return fields
+
+
+def test_literal_get_text_calls_supply_all_translation_fields() -> None:
+    root = LANGUAGES_JSON_PATH.parents[1]
+    sources = [root / "bot.py"]
+    for package in ("admin", "core", "features", "hubs"):
+        sources.extend(sorted((root / package).rglob("*.py")))
+
+    translations = _load_languages_json()
+    failures = []
+    for source in sources:
+        for call in ast.walk(ast.parse(source.read_text(encoding="utf-8-sig"))):
+            if not isinstance(call, ast.Call):
+                continue
+            name = getattr(call.func, "attr", getattr(call.func, "id", None))
+            if name != "get_text":
+                continue
+            keywords = {arg.arg: arg.value for arg in call.keywords}
+            key = call.args[0] if call.args else keywords.get("key")
+            if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+                continue
+
+            location = f"{source.relative_to(root)}:{call.lineno} ({key.value})"
+            templates = translations
+            for part in key.value.split("."):
+                templates = templates.get(part, {})
+            if not templates:
+                failures.append(f"{location}: unknown translation key")
+                continue
+            for language in sorted(EXPECTED_LANGUAGE_KEYS):
+                missing = _format_fields(templates[language]) - keywords.keys()
+                if missing:
+                    failures.append(f"{location}: {language} missing {sorted(missing)}")
+
+    assert not failures, "\n" + "\n".join(failures)

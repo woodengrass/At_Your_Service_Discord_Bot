@@ -124,3 +124,21 @@ def test_feature_module_imports_are_acyclic() -> None:
             raise AssertionError(
                 f"{cycle}: Move the shared view or logic into a module both sides can import."
             ) from None
+
+
+def test_protection_features_use_the_shared_exemption_check() -> None:
+    violations = []
+    for feature in ("anti_spam", "honeypot", "link_checker"):
+        for path in (FEATURES / feature).rglob("*.py"):
+            for node in ast.walk(_parse(path)):
+                references_whitelist = (
+                    isinstance(node, ast.alias) and node.name == "WHITELIST"
+                    or isinstance(node, ast.Attribute) and node.attr == "WHITELIST"
+                    or isinstance(node, ast.Constant) and node.value == "whitelist"
+                )
+                if references_whitelist:
+                    violations.append(
+                        f"{path.relative_to(PROJECT_ROOT)}:{node.lineno}: "
+                        "Use GuildSettings.is_protection_exempt(guild_id, user_id)."
+                    )
+    assert not violations, "\n".join(violations)

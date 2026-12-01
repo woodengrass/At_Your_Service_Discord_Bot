@@ -39,6 +39,10 @@ class SettingsManager:
         value, _ = await self._update(guild_id, setting, lambda current: not current)
         return value
 
+    def is_protection_exempt(self, guild_id: int, user_id: int) -> bool:
+        """Check the guild's shared protection whitelist."""
+        return user_id in self.get(guild_id, WHITELIST)
+
     async def add_whitelist(self, guild_id: int, user_id: int) -> bool:
         _, changed = await self._update(
             guild_id, WHITELIST, lambda ids: ids if user_id in ids else (*ids, user_id),

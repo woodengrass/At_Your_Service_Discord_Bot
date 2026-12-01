@@ -22,7 +22,6 @@ from core.guild_setting_definitions import (
     LINK_CHECKER_IMAGE_HASH,
     LINK_CHECKER_QR_CODE,
     LOG_CHANNEL_ID,
-    WHITELIST,
 )
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
@@ -116,19 +115,6 @@ class LinkChecker(commands.Cog):
             True 表示已啟用
         """
         return GuildSettings.get(guild_id, LINK_CHECKER_ENABLED)
-
-    def is_whitelisted(self, user_id: int, guild_id: int) -> bool:
-        """
-        檢查使用者是否在伺服器共用白名單中。
-
-        Args:
-            user_id: 使用者 ID
-            guild_id: 伺服器 ID
-
-        Returns:
-            True 表示使用者在白名單中
-        """
-        return user_id in GuildSettings.get(guild_id, WHITELIST)
 
     def is_qr_code_check_enabled(self, guild_id: int) -> bool:
         """
@@ -389,7 +375,7 @@ class LinkChecker(commands.Cog):
         if not self.is_module_enabled(message.guild.id):
             return
 
-        if self.is_whitelisted(message.author.id, message.guild.id):
+        if GuildSettings.is_protection_exempt(message.guild.id, message.author.id):
             return
 
         check_qr = self.is_qr_code_check_enabled(message.guild.id)

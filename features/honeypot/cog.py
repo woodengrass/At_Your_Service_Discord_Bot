@@ -4,7 +4,7 @@ import discord
 from discord.ext import commands, tasks
 
 from core.audit_log_repository import add_log_entry
-from core.guild_setting_definitions import HONEYPOT_CHANNEL_ID, LOG_CHANNEL_ID, WHITELIST
+from core.guild_setting_definitions import HONEYPOT_CHANNEL_ID, LOG_CHANNEL_ID
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from features.honeypot.service import HoneypotHistory, register_history, unregister_history
@@ -70,7 +70,7 @@ class HoneypotMonitor(commands.Cog):
             return
 
         announcement_id = GuildSettings.get(guild_id, LOG_CHANNEL_ID)
-        if message.author.id in GuildSettings.get(guild_id, WHITELIST):
+        if GuildSettings.is_protection_exempt(guild_id, message.author.id):
             return
 
         bot_member = message.guild.me

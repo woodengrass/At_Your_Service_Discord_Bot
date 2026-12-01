@@ -14,7 +14,6 @@ from core.guild_setting_definitions import (
     ANTI_SPAM_MULTI_CHANNEL,
     ANTI_SPAM_SAME_CHANNEL,
     LOG_CHANNEL_ID,
-    WHITELIST,
 )
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
@@ -47,19 +46,6 @@ class AntiSpam(commands.Cog):
         卸載 Cog 時停止清理背景任務。
         """
         self.cleanup_task.cancel()
-
-    def is_whitelisted(self, user_id: int, guild_id: int) -> bool:
-        """
-        檢查使用者是否在白名單中。
-
-        Args:
-            user_id: 使用者 ID
-            guild_id: 伺服器 ID
-
-        Returns:
-            True 表示使用者在白名單中
-        """
-        return user_id in GuildSettings.get(guild_id, WHITELIST)
 
     def get_announcement_channel(self, guild_id: int) -> int | None:
         """
@@ -107,7 +93,7 @@ class AntiSpam(commands.Cog):
         if message.channel.id in GuildSettings.get(guild_id, ANTI_SPAM_ALLOWED_CHANNEL_IDS):
             return
 
-        if self.is_whitelisted(message.author.id, message.guild.id):
+        if GuildSettings.is_protection_exempt(guild_id, message.author.id):
             return
 
         # 取得細項開關 (優先讀取 DB，若無則使用全域預設值)

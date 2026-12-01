@@ -4,6 +4,8 @@ from graphlib import CycleError, TopologicalSorter
 from importlib.util import resolve_name
 from pathlib import Path
 
+from core import guild_setting_definitions
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 FEATURES = PROJECT_ROOT / "features"
 
@@ -25,15 +27,15 @@ def _imports(tree: ast.Module, path: Path) -> Iterator[tuple[str, int]]:
                 yield f"{base}.{alias.name}", node.lineno
 
 
+def _panel_paths() -> Iterator[Path]:
+    yield from FEATURES.rglob("panel.py")
+    yield from FEATURES.rglob("views.py")
+    yield from (PROJECT_ROOT / "hubs").rglob("panel.py")
+
+
 def test_panels_and_console_use_feature_apis() -> None:
     violations: set[str] = set()
-    entry_points = [
-        *FEATURES.rglob("panel.py"),
-        *FEATURES.rglob("views.py"),
-        *(PROJECT_ROOT / "hubs").rglob("panel.py"),
-        PROJECT_ROOT / "admin" / "console.py",
-    ]
-    for path in entry_points:
+    for path in (*_panel_paths(), PROJECT_ROOT / "admin" / "console.py"):
         tree = _parse(path)
         relative = path.relative_to(PROJECT_ROOT)
         for imported, line in _imports(tree, path):
@@ -48,6 +50,60 @@ def test_panels_and_console_use_feature_apis() -> None:
             if isinstance(node, ast.Attribute) and node.attr == "get_cog":
                 violations.add(f"{relative}:{node.lineno}: Use a service or callback instead of get_cog.")
 
+    assert not violations, "\n".join(sorted(violations))
+
+
+def _setting_argument(call: ast.Call, position: int, name: str) -> ast.expr | None:
+    if position < len(call.args):
+        return call.args[position]
+    return next((keyword.value for keyword in call.keywords if keyword.arg == name), None)
+
+
+def test_panel_switches_use_atomic_setting_toggles() -> None:
+    boolean_settings = {
+        name
+        for name, setting in vars(guild_setting_definitions).items()
+        if isinstance(setting, guild_setting_definitions.Setting) and isinstance(setting.default, bool)
+    }
+    violations: set[str] = set()
+    for path in _panel_paths():
+        relative = path.relative_to(PROJECT_ROOT)
+        for callback in ast.walk(_parse(path)):
+            if not isinstance(callback, ast.AsyncFunctionDef):
+                continue
+            nodes = list(ast.walk(callback))
+            calls = [
+                (node, func, ast.unparse(setting))
+                for node in nodes
+                if isinstance(node, ast.Call)
+                and (func := ast.unparse(node.func)) in {"GuildSettings.get", "GuildSettings.set"}
+                and (setting := _setting_argument(node, 1, "setting")) is not None
+            ]
+            reads = {setting for _, func, setting in calls if func == "GuildSettings.get"}
+            has_negation = any(isinstance(node, ast.Not) for node in nodes)
+            for node, func, setting in calls:
+                if func != "GuildSettings.set":
+                    continue
+                if setting.rsplit(".", 1)[-1] not in boolean_settings and not (has_negation and setting in reads):
+                    continue
+                value = _setting_argument(node, 2, "value")
+                # These are explicit commands: enabling runs lockdown before saving True.
+                if (
+                    relative.as_posix() == "features/verification/panel.py"
+                    and setting == "VERIFICATION_ENABLED"
+                    and isinstance(value, ast.Constant)
+                    and isinstance(value.value, bool)
+                    and (callback.name, value.value) in {
+                        ("_enable_verification", True),
+                        ("save_enabled", True),
+                        ("toggle_enabled", False),
+                    }
+                ):
+                    continue
+                violations.add(
+                    f"{relative}:{node.lineno}: Use SettingToggleButton (or GuildSettings.toggle for a custom "
+                    "atomic flip) instead of reading, negating, and writing a boolean setting in a panel."
+                )
     assert not violations, "\n".join(sorted(violations))
 
 

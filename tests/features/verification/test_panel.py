@@ -15,7 +15,7 @@ from core.guild_setting_definitions import (
     Setting,
 )
 from core.guild_settings import GuildSettings, SettingsManager
-from features.verification import panel
+from features.verification import panel, service
 
 
 def _make_interaction() -> SimpleNamespace:
@@ -28,52 +28,55 @@ def _make_interaction() -> SimpleNamespace:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("setting", "placeholder_key"),
+    ("option", "setting", "selector_type"),
     [
-        (VERIFICATION_RESTRICTED_ROLE_ID, "ui.verification_select_restricted_role"),
-        (VERIFICATION_VERIFIED_ROLE_ID, "ui.verification_select_verified_role"),
-        (VERIFICATION_REVIEW_ROLE_ID, "ui.verification_select_review_role"),
+        ("restricted_role", VERIFICATION_RESTRICTED_ROLE_ID, discord.ui.RoleSelect),
+        ("verified_role", VERIFICATION_VERIFIED_ROLE_ID, discord.ui.RoleSelect),
+        ("review_role", VERIFICATION_REVIEW_ROLE_ID, discord.ui.RoleSelect),
+        ("verify_channel", VERIFICATION_CHANNEL_ID, discord.ui.ChannelSelect),
     ],
 )
-async def test_role_config_select_updates_requested_config_key(
+async def test_verification_menu_saves_only_the_selected_setting(
     settings_database: Path,
+    option: str,
     setting: Setting[int | None],
-    placeholder_key: str,
+    selector_type: type[discord.ui.RoleSelect] | type[discord.ui.ChannelSelect],
 ) -> None:
-    """身分組選擇器應只更新建構子指定的驗證設定欄位。"""
-    parent_view = MagicMock()
-    role_select = panel.VerificationRoleConfigSelect(100, parent_view, setting, placeholder_key)
-    role_select._values = [SimpleNamespace(id=200)]
+    original = {
+        VERIFICATION_RESTRICTED_ROLE_ID: 201,
+        VERIFICATION_VERIFIED_ROLE_ID: 202,
+        VERIFICATION_REVIEW_ROLE_ID: 203,
+        VERIFICATION_CHANNEL_ID: 204,
+    }
+    for field, value in original.items():
+        await GuildSettings.set(100, field, value)
+    persisted = SettingsManager()
+    await persisted.load_cache()
+    expected = persisted.get_overview(100)
+
+    view = panel.VerificationSettingView(100, AsyncMock())
+    menu = next(item for item in view.children if isinstance(item, discord.ui.Select))
+    assert option in {item.value for item in menu.options}
+    menu._values = [option]
+    opening = _make_interaction()
+    await menu.callback(opening)
+    submenu = opening.response.edit_message.await_args.kwargs["view"]
+    selector, = [item for item in submenu.children if isinstance(item, selector_type)]
+    selected_id = original[setting] + 100
+    selector._values = [SimpleNamespace(id=selected_id)]
     interaction = _make_interaction()
+    await selector.callback(interaction)
 
-    await role_select.callback(interaction)
-
-    await GuildSettings.load_cache()
-    for role_setting in (VERIFICATION_RESTRICTED_ROLE_ID, VERIFICATION_VERIFIED_ROLE_ID, VERIFICATION_REVIEW_ROLE_ID):
-        assert GuildSettings.get(100, role_setting) == (200 if role_setting is setting else None)
-    interaction.response.edit_message.assert_awaited_once_with(
-        content=None, embed=parent_view.get_embed(), view=parent_view
-    )
+    await persisted.load_cache()
+    expected["modules"][setting.section][setting.key] = selected_id
+    assert persisted.get_overview(100) == expected
+    interaction.response.edit_message.assert_awaited_once()
+    refreshed = interaction.response.edit_message.await_args.kwargs
+    assert refreshed["content"] is None
+    assert refreshed["view"] is view
+    new_mention = f"<#{selected_id}>" if selector_type is discord.ui.ChannelSelect else f"<@&{selected_id}>"
+    assert any(new_mention in field.value for field in refreshed["embed"].fields)
     interaction.followup.send.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_channel_config_select_keeps_channel_specific_config_key(
-    settings_database: Path,
-) -> None:
-    """頻道選擇器應維持獨立元件型別並更新驗證頻道設定。"""
-    parent_view = MagicMock()
-    channel_select = panel.VerificationChannelConfigSelect(100, parent_view)
-    channel_select._values = [SimpleNamespace(id=300)]
-    interaction = _make_interaction()
-
-    await channel_select.callback(interaction)
-
-    await GuildSettings.load_cache()
-    assert GuildSettings.get(100, VERIFICATION_CHANNEL_ID) == 300
-    interaction.response.edit_message.assert_awaited_once_with(
-        content=None, embed=parent_view.get_embed(), view=parent_view
-    )
 
 
 async def test_lockdown_restores_roles_and_permissions_when_enabled_cannot_be_saved(settings_database: Path) -> None:
@@ -147,3 +150,59 @@ async def test_lockdown_restores_roles_and_permissions_when_enabled_cannot_be_sa
     interaction.followup.send.assert_awaited_once_with(
         "驗證系統啟用失敗，本次變更已回復，系統維持停用。請檢查機器人權限與身分組階級。", ephemeral=True
     )
+
+
+async def test_lockdown_only_changes_public_ordinary_text_channels(
+    settings_database: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(service, "LOCKDOWN_API_DELAY_SECONDS", 0)
+    everyone = object()
+    guild = SimpleNamespace(id=100, default_role=everyone, members=[])
+    guild.me = SimpleNamespace(
+        top_role=10, guild_permissions=discord.Permissions(manage_roles=True, manage_channels=True),
+    )
+    verified = MagicMock(guild=guild, managed=False)
+    verified.is_default.return_value = False
+    verified.__ge__.return_value = False
+    restricted = MagicMock(guild=guild, managed=False)
+    restricted.is_default.return_value = False
+    restricted.__ge__.return_value = False
+
+    def text_channel(channel_id, *, visible=None, category=None, news=False):
+        channel = MagicMock(spec=discord.TextChannel, guild=guild, id=channel_id, category=category)
+        channel.is_news.return_value = news
+        channel.permissions_for.return_value = discord.Permissions(manage_channels=True)
+        channel.overwrites = {everyone: discord.PermissionOverwrite(view_channel=visible, send_messages=True)}
+        channel.overwrites_for.side_effect = lambda target: discord.PermissionOverwrite.from_pair(
+            *channel.overwrites.get(target, discord.PermissionOverwrite()).pair(),
+        )
+        channel.set_permissions = AsyncMock()
+        return channel
+
+    private_category = SimpleNamespace(overwrites_for=lambda role: discord.PermissionOverwrite(view_channel=False))
+    ordinary = text_channel(200, visible=True)
+    excluded = [
+        text_channel(201, visible=False),
+        text_channel(202, category=private_category),
+        text_channel(203, news=True),
+        text_channel(204),
+    ]
+    voice = MagicMock(spec=discord.VoiceChannel)
+    guild.text_channels = [ordinary, *excluded]
+    guild.channels = [*guild.text_channels, voice]
+    await GuildSettings.set(100, VERIFICATION_ENABLED, False)
+
+    async def save_enabled():
+        await GuildSettings.set(100, VERIFICATION_ENABLED, True)
+
+    result = await service.lockdown_and_grandfather(guild, restricted, verified, 204, save_enabled=save_enabled)
+
+    assert result["success"] is True
+    assert result["channel_count"] == 1
+    changes = ordinary.set_permissions.await_args_list
+    assert [call.args[0] for call in changes] == [everyone, verified]
+    assert [call.kwargs["overwrite"].send_messages for call in changes] == [False, True]
+    assert changes[0].kwargs["overwrite"].view_channel is True
+    for channel in [*excluded, voice]:
+        channel.set_permissions.assert_not_called()
+    assert GuildSettings.get(100, VERIFICATION_ENABLED) is True

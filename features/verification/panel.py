@@ -1,4 +1,6 @@
-﻿import logging
+﻿import asyncio
+import logging
+from weakref import WeakValueDictionary
 
 import discord
 
@@ -8,6 +10,7 @@ from core.ui_constants import PANEL_TIMEOUT_SECONDS
 from core.ui_navigation import BackCallback
 
 logger = logging.getLogger(__name__)
+_lockdown_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 
 
 class VerificationRoleConfigSelect(discord.ui.RoleSelect):
@@ -112,60 +115,67 @@ class VerificationLockdownConfirmView(discord.ui.View):
         Args:
             interaction: 觸發確認的互動物件
         """
-        from features.verification.service import lockdown_and_grandfather
-
         await interaction.response.defer()
-        await interaction.edit_original_response(
-            content=i18n.get_text("messages.verification_lockdown_processing", self.guild_id), embed=None, view=None
-        )
 
-        config = GuildSettings.get_module_config(self.guild_id, "verification")
-        verified_role = interaction.guild.get_role(int(config["verified_role_id"]))
-        restricted_role = interaction.guild.get_role(int(config["restricted_role_id"]))
-        verify_channel = interaction.guild.get_channel(int(config["verify_channel_id"]))
-        if (
-            verified_role is None
-            or restricted_role is None
-            or not isinstance(verify_channel, discord.TextChannel)
-        ):
+        try:
+            await interaction.edit_original_response(
+                content=i18n.get_text("messages.verification_lockdown_processing", self.guild_id), embed=None, view=None
+            )
+            lock = _lockdown_locks.setdefault(self.guild_id, asyncio.Lock())
+            async with lock:
+                config = GuildSettings.get_module_config(self.guild_id, "verification")
+                if config.get("enabled"):
+                    message = i18n.get_text(
+                        "messages.setting_status_updated", self.guild_id,
+                        feature=i18n.get_text("ui.verification_toggle", self.guild_id),
+                        status=i18n.get_text("ui.state_on", self.guild_id),
+                    )
+                else:
+                    message = await self._enable_verification(interaction.guild, config)
+        except Exception:
+            logger.exception("無法啟用驗證系統（伺服器 ID=%s）", self.guild_id)
+            message = i18n.get_text("messages.verification_lockdown_failed", self.guild_id)
+
+        try:
             updated_view = VerificationSettingView(self.guild_id, self.parent_view.on_back)
             await interaction.edit_original_response(content=None, embed=updated_view.get_embed(), view=updated_view)
-            await interaction.followup.send(
-                i18n.get_text("messages.verification_lockdown_failed", self.guild_id), ephemeral=True
-            )
-            return
+        except Exception:
+            logger.exception("無法重新整理驗證設定面板（伺服器 ID=%s）", self.guild_id)
+            message = f"{message}\n{i18n.get_text('messages.error_unknown', self.guild_id)}"
+        await interaction.followup.send(message, ephemeral=True)
+
+    async def _enable_verification(self, guild: discord.Guild, config: dict) -> str:
+        from features.verification.service import lockdown_and_grandfather
+
+        verified_role = guild.get_role(int(config.get("verified_role_id") or 0))
+        restricted_role = guild.get_role(int(config.get("restricted_role_id") or 0))
+        verify_channel = guild.get_channel(int(config.get("verify_channel_id") or 0))
+        if verified_role is None or restricted_role is None or not isinstance(verify_channel, discord.TextChannel):
+            return i18n.get_text("messages.verification_lockdown_failed", self.guild_id)
 
         honeypot_config = GuildSettings.get_module_config(self.guild_id, "honeypot")
         honeypot_channel_id_str = honeypot_config.get("channel_id")
         honeypot_channel_id = int(honeypot_channel_id_str) if honeypot_channel_id_str else None
 
-        result = await lockdown_and_grandfather(
-            interaction.guild, restricted_role, verified_role, honeypot_channel_id
-        )
+        async def save_enabled() -> None:
+            await GuildSettings.set_module_config(self.guild_id, "verification", "enabled", True)
 
+        result = await lockdown_and_grandfather(
+            guild, restricted_role, verified_role, honeypot_channel_id, save_enabled=save_enabled
+        )
         if not result["success"]:
-            updated_view = VerificationSettingView(self.guild_id, self.parent_view.on_back)
-            await interaction.edit_original_response(content=None, embed=updated_view.get_embed(), view=updated_view)
             message_key = (
                 "messages.verification_lockdown_rollback_failed"
                 if result["rollback_failure_count"]
                 else "messages.verification_lockdown_failed"
             )
-            await interaction.followup.send(i18n.get_text(message_key, self.guild_id), ephemeral=True)
-            return
+            return i18n.get_text(message_key, self.guild_id)
 
-        await GuildSettings.set_module_config(self.guild_id, "verification", "enabled", True)
-
-        updated_view = VerificationSettingView(self.guild_id, self.parent_view.on_back)
-        await interaction.edit_original_response(content=None, embed=updated_view.get_embed(), view=updated_view)
-        await interaction.followup.send(
-            i18n.get_text(
-                "messages.verification_lockdown_complete", self.guild_id,
-                member_count=result["member_count"],
-                channel_count=result["channel_count"],
-                skipped_member_count=result["skipped_member_count"],
-            ),
-            ephemeral=True,
+        return i18n.get_text(
+            "messages.verification_lockdown_complete", self.guild_id,
+            member_count=result["member_count"],
+            channel_count=result["channel_count"],
+            skipped_member_count=result["skipped_member_count"],
         )
 
     async def cancel(self, interaction: discord.Interaction) -> None:
@@ -446,4 +456,3 @@ class VerificationSettingView(discord.ui.View):
         )
 
         return embed
-

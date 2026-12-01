@@ -2,6 +2,7 @@
 import datetime
 import logging
 import re
+from collections.abc import Awaitable, Callable
 
 import discord
 
@@ -157,6 +158,8 @@ async def lockdown_and_grandfather(
     restricted_role: discord.Role,
     verified_role: discord.Role,
     honeypot_channel_id: int | None = None,
+    *,
+    save_enabled: Callable[[], Awaitable[None]],
 ) -> dict[str, int | bool]:
     """
     啟用驗證系統時執行的一次性批次操作：
@@ -171,6 +174,7 @@ async def lockdown_and_grandfather(
         restricted_role: 待驗證身分組
         verified_role: 已驗證身分組
         honeypot_channel_id: 蜜罐頻道 ID；尚未設定蜜罐功能時為 None
+        save_enabled: 保存啟用狀態；若失敗，回復本次 Discord 變更
 
     Returns:
         包含成功狀態、完成數量、略過人數、失敗數量與回復失敗數量的結果
@@ -210,36 +214,26 @@ async def lockdown_and_grandfather(
 
     granted_members: list[discord.Member] = []
     skipped_member_count = 0
-    for member in guild.members:
-        if member.bot or verified_role in member.roles:
-            continue
-        if _has_higher_or_equal_authority(member, bot_member):
-            skipped_member_count += 1
-            continue
-        try:
-            await member.add_roles(verified_role, reason="驗證系統啟用：既有成員自動放行")
-            granted_members.append(member)
-        except Exception as error:
-            logger.error(f"授予既有成員已驗證身分組失敗（成員 ID={member.id}）：{error}", exc_info=True)
-            rollback_failure_count = await _rollback_lockdown(guild, verified_role, granted_members, [])
-            return {
-                "success": False,
-                "member_count": len(granted_members),
-                "skipped_member_count": skipped_member_count,
-                "channel_count": 0,
-                "failure_count": 1,
-                "rollback_failure_count": rollback_failure_count,
-            }
-        await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
-
     channel_snapshots: list[
         tuple[discord.TextChannel, discord.PermissionOverwrite | None, discord.PermissionOverwrite | None]
     ] = []
-    for channel in lockable_channels:
-        everyone_snapshot = _copy_overwrite(channel.overwrites.get(guild.default_role))
-        verified_snapshot = _copy_overwrite(channel.overwrites.get(verified_role))
-        channel_snapshots.append((channel, everyone_snapshot, verified_snapshot))
-        try:
+    channel_count = 0
+    save_task = None
+    try:
+        for member in guild.members:
+            if member.bot or verified_role in member.roles:
+                continue
+            if _has_higher_or_equal_authority(member, bot_member):
+                skipped_member_count += 1
+                continue
+            await member.add_roles(verified_role, reason="驗證系統啟用：既有成員自動放行")
+            granted_members.append(member)
+            await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
+
+        for channel in lockable_channels:
+            everyone_snapshot = _copy_overwrite(channel.overwrites.get(guild.default_role))
+            verified_snapshot = _copy_overwrite(channel.overwrites.get(verified_role))
+            channel_snapshots.append((channel, everyone_snapshot, verified_snapshot))
             # 先讀出頻道原本的 overwrite 再修改單一欄位，避免覆蓋掉既有的 view_channel 等其他設定
             everyone_overwrite = channel.overwrites_for(guild.default_role)
             everyone_overwrite.send_messages = False
@@ -248,30 +242,39 @@ async def lockdown_and_grandfather(
             verified_overwrite = channel.overwrites_for(verified_role)
             verified_overwrite.send_messages = True
             await channel.set_permissions(verified_role, overwrite=verified_overwrite)
+            channel_count += 1
+            await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
 
-        except Exception as error:
-            logger.error(f"鎖定頻道發言權限失敗（頻道 ID={channel.id}）：{error}", exc_info=True)
-            rollback_failure_count = await _rollback_lockdown(
-                guild, verified_role, granted_members, channel_snapshots
-            )
-            return {
-                "success": False,
-                "member_count": len(granted_members),
-                "skipped_member_count": skipped_member_count,
-                "channel_count": len(channel_snapshots) - 1,
-                "failure_count": 1,
-                "rollback_failure_count": rollback_failure_count,
-            }
-        await asyncio.sleep(LOCKDOWN_API_DELAY_SECONDS)
+        save_task = asyncio.ensure_future(save_enabled())
+        await asyncio.shield(save_task)
+    except (Exception, asyncio.CancelledError) as error:
+        if isinstance(error, asyncio.CancelledError) and save_task is not None:
+            # A cancelled waiter does not tell us whether SQLite committed.
+            try:
+                await save_task
+            except Exception:
+                logger.exception("無法儲存驗證系統狀態（伺服器 ID=%s）", guild.id)
+            else:
+                raise
+        logger.exception("驗證系統啟用失敗（伺服器 ID=%s）", guild.id)
+        rollback_failure_count = await _rollback_lockdown(guild, verified_role, granted_members, channel_snapshots)
+        if isinstance(error, asyncio.CancelledError):
+            raise
+        return {
+            "success": False,
+            "member_count": len(granted_members),
+            "skipped_member_count": skipped_member_count,
+            "channel_count": channel_count,
+            "failure_count": 1,
+            "rollback_failure_count": rollback_failure_count,
+        }
 
     return {
         "success": True,
         "member_count": len(granted_members),
         "skipped_member_count": skipped_member_count,
-        "channel_count": len(channel_snapshots),
+        "channel_count": channel_count,
         "failure_count": 0,
         "rollback_failure_count": 0,
     }
-
-
 

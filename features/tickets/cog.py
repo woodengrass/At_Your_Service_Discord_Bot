@@ -2,6 +2,8 @@
 import datetime
 import io  # 使用記憶體串流，不寫入硬碟
 import logging
+from contextlib import suppress
+from weakref import WeakValueDictionary
 
 import discord
 from discord import app_commands
@@ -16,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 TRANSCRIPT_MESSAGE_LIMIT = 5000
 TRANSCRIPT_FILE_MAX_BYTES = 7_500_000
+_ticket_creation_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 
 
 async def remove_ticket(guild_id: int, channel_id: int) -> None:
@@ -199,73 +202,84 @@ class TicketOpenButton(View):
     @discord.ui.button(label=None, style=discord.ButtonStyle.success, custom_id="open_ticket")
     async def open_ticket(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         guild = interaction.guild
+        await interaction.response.defer(ephemeral=True, thinking=True)
 
+        try:
+            lock = _ticket_creation_locks.setdefault(guild.id, asyncio.Lock())
+            async with lock:
+                ticket_channel = await self._create_ticket(guild, interaction.user)
+        except Exception:
+            logger.exception("建立客服單失敗（伺服器 ID=%s）", guild.id)
+            reply = i18n.get_text("messages.ticket_channel_create_failed", guild.id)
+        else:
+            reply = i18n.get_text("messages.ticket_created_msg", guild.id, channel=ticket_channel.mention)
+
+        try:
+            await interaction.edit_original_response(content=reply)
+        except Exception:
+            logger.exception("無法編輯建立客服單的回覆（伺服器 ID=%s）", guild.id)
+            await interaction.followup.send(reply, ephemeral=True)
+
+    async def _create_ticket(self, guild: discord.Guild, user: discord.Member) -> discord.TextChannel:
         category = discord.utils.get(guild.categories, name="客服單")
-        if category is None:
-            category = await guild.create_category("客服單")
-
-        # 避免同一個人開太多單，這裡可以加邏輯 (選用)
-
-        channel_name = f"ticket-{interaction.user.name}".replace(" ", "-").lower()
-
+        created_category = None
+        ticket_channel = None
+        channel_name = f"ticket-{user.name}".replace(" ", "-").lower()
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
-            interaction.user: discord.PermissionOverwrite(view_channel=True, send_messages=True),
+            user: discord.PermissionOverwrite(view_channel=True, send_messages=True),
             guild.me: discord.PermissionOverwrite(view_channel=True),
         }
 
         try:
+            if category is None:
+                created_category = category = await guild.create_category("客服單")
             ticket_channel = await guild.create_text_channel(
                 channel_name,
                 category=category,
                 overwrites=overwrites
             )
-        except Exception as e:
-            logger.error(f"建立客服單頻道失敗：{e}", exc_info=True)
-            create_failed_message = i18n.get_text("messages.ticket_channel_create_failed", guild.id)
-            await interaction.response.send_message(create_failed_message, ephemeral=True)
-            return
+            embed = discord.Embed(
+                title=i18n.get_text("messages.ticket_created_title", guild.id),
+                description=i18n.get_text(
+                    "messages.ticket_created_desc", guild.id, user=user.mention, reason=self.label_text
+                ),
+                color=discord.Color.green(),
+                timestamp=datetime.datetime.now(datetime.timezone.utc),
+            )
+            ticket_message = await ticket_channel.send(embed=embed)
+            await ticket_message.pin()
+            await TicketStore.add_ticket(
+                guild.id,
+                {
+                    "message_id": ticket_message.id,
+                    "channel_id": ticket_channel.id,
+                    "user_id": user.id,
+                    "reason": self.label_text,
+                    "active": True,
+                },
+            )
+            await ticket_message.edit(view=TicketControlView(guild.id))
+        except (Exception, asyncio.CancelledError):
+            try:
+                if ticket_channel is not None:
+                    with suppress(discord.NotFound):
+                        await ticket_channel.delete()
+                # Deleted channels may still be cached while Discord delivers the gateway event.
+                try:
+                    if created_category is not None and not any(
+                        ticket_channel is None or channel.id != ticket_channel.id
+                        for channel in created_category.channels
+                    ):
+                        await created_category.delete()
+                finally:
+                    if ticket_channel is not None:
+                        await TicketStore.remove_ticket(guild.id, ticket_channel.id)
+            except Exception:
+                logger.exception("清理未完成的客服單失敗（伺服器 ID=%s）", guild.id)
+            raise
 
-        title = i18n.get_text("messages.ticket_created_title", guild.id)
-        description = i18n.get_text(
-            "messages.ticket_created_desc",
-            guild.id,
-            user=interaction.user.mention,
-            reason=self.label_text
-        )
-
-        embed = discord.Embed(
-            title=title,
-            description=description,
-            color=discord.Color.green(),
-            timestamp=datetime.datetime.now(datetime.timezone.utc)
-        )
-
-        # 使用無狀態的控制面板 View
-        ticket_message = await ticket_channel.send(
-            embed=embed,
-            view=TicketControlView(interaction.guild.id)
-        )
-        await ticket_message.pin()
-
-        # 寫入資料庫
-        await TicketStore.add_ticket(
-            guild.id,
-            {
-                "message_id": ticket_message.id,
-                "channel_id": ticket_channel.id,
-                "user_id": interaction.user.id,
-                "reason": self.label_text,
-                "active": True,
-            },
-        )
-
-        created_message = i18n.get_text(
-            "messages.ticket_created_msg",
-            guild.id,
-            channel=ticket_channel.mention
-        )
-        await interaction.response.send_message(created_message, ephemeral=True)
+        return ticket_channel
 
 
 class TicketSystem(commands.Cog):
@@ -418,4 +432,3 @@ class TicketCommands(commands.Cog):
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(TicketSystem(bot))
     await bot.add_cog(TicketCommands(bot))
-

@@ -1,5 +1,7 @@
-﻿import logging
+﻿import asyncio
+import logging
 import uuid
+from contextlib import suppress
 
 import discord
 from discord.ui import Button, ChannelSelect, Modal, RoleSelect, Select, TextInput, View
@@ -44,32 +46,43 @@ class PanelPublishSelect(ChannelSelect):
                 await interaction.followup.send(error_message, ephemeral=True)
                 return
 
-        # 發送實際面板
-        embed = self.editor_view.current_embed
-        temp_config = {
-            "guild_id": interaction.guild.id,
-            "buttons": self.editor_view.buttons_data
-        }
-        view = CustomPanelView(interaction.client, temp_config)
-
+        message = None
+        view = None
         try:
-            message = await channel.send(embed=embed, view=view)
-        except Exception as e:
-            logger.error(f"發布自訂面板失敗：{e}", exc_info=True)
-            error_message = i18n.get_text("messages.error_unknown", guild_id)
-            await interaction.followup.send(error_message, ephemeral=True)
+            config = {
+                "guild_id": guild_id,
+                "channel_id": channel.id,
+                "buttons": self.editor_view.buttons_data.copy(),
+            }
+            view = CustomPanelView(interaction.client, config)
+            message = await channel.send(embed=self.editor_view.current_embed)
+            config["message_id"] = message.id
+            await CustomPanelStore.set_panel(message.id, config)
+            # Editing with a view also registers it for this message in discord.py.
+            await message.edit(view=view)
+        except (Exception, asyncio.CancelledError) as error:
+            logger.exception("發布自訂面板失敗（頻道 ID=%s）", channel.id)
+            if view is not None:
+                view.stop()
+            if message is not None:
+                try:
+                    with suppress(discord.NotFound):
+                        await message.delete()
+                    await CustomPanelStore.remove_panel(message.id)
+                except Exception:
+                    logger.exception("清理未完成的自訂面板失敗（訊息 ID=%s）", message.id)
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            await interaction.followup.send(i18n.get_text("messages.error_unknown", guild_id), ephemeral=True)
             return
 
-        # 存檔
-        temp_config["channel_id"] = channel.id
-        temp_config["message_id"] = message.id
-        await CustomPanelStore.set_panel(message.id, temp_config)
-
-        interaction.client.add_view(view)
-
-        # 恢復主面板顯示
-        await self.editor_view.update_preview(interaction, is_followup=True)
         published_message = i18n.get_text("messages.panel_published", guild_id, channel=channel.mention)
+        try:
+            await self.editor_view.update_preview(interaction, is_followup=True)
+        except Exception:
+            logger.exception("已發布自訂面板，但無法重新整理預覽（訊息 ID=%s）", message.id)
+            error_message = i18n.get_text("messages.error_unknown", guild_id)
+            published_message = f"{published_message}\n{error_message}"
         await interaction.followup.send(published_message, ephemeral=True)
 
 
@@ -418,4 +431,3 @@ class CustomPanelEditorView(View):
         # 進入發布模式
         prompt_message = i18n.get_text("messages.select_publish_channel_prompt", self.guild_id)
         await interaction.response.edit_message(content=prompt_message, embed=None, view=PanelPublishView(self))
-

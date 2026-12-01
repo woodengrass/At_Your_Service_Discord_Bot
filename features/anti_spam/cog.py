@@ -8,6 +8,7 @@ from discord.ext import commands, tasks
 
 from core.audit_log_repository import add_log_entry
 from core.config import CONFIG
+from core.guild_setting_definitions import ANTI_SPAM_MULTI_CHANNEL, ANTI_SPAM_SAME_CHANNEL
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 
@@ -22,9 +23,6 @@ TIMEOUT_HOURS = spam_config.get("timeout_hours", 240)
 TIMEOUT_DURATION = datetime.timedelta(hours=TIMEOUT_HOURS)
 CLEANUP_INTERVAL = spam_config.get("cleanup_interval_minutes", 30)
 
-# 預設開關 (如果 config 沒寫，預設都開啟)
-DEFAULT_MULTI_ENABLED = spam_config.get("enable_multi_channel", True)
-DEFAULT_SAME_ENABLED = spam_config.get("enable_same_channel", True)
 ALLOWED_CHANNEL_IDS_KEY = "allowed_channel_ids"
 
 
@@ -123,8 +121,8 @@ class AntiSpam(commands.Cog):
             return
 
         # 取得細項開關 (優先讀取 DB，若無則使用全域預設值)
-        enable_multi = module_config.get("enable_multi_channel", DEFAULT_MULTI_ENABLED)
-        enable_same = module_config.get("enable_same_channel", DEFAULT_SAME_ENABLED)
+        enable_multi = ANTI_SPAM_MULTI_CHANNEL.resolve(module_config)
+        enable_same = ANTI_SPAM_SAME_CHANNEL.resolve(module_config)
 
         if not enable_multi and not enable_same:
             return  # 如果兩個子功能都關閉，就不用記錄了
@@ -280,4 +278,3 @@ class AntiSpam(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(AntiSpam(bot))
-

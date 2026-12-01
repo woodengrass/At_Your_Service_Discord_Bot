@@ -1,5 +1,6 @@
 import discord
 
+from core.guild_setting_definitions import ANTI_SPAM_MULTI_CHANNEL, ANTI_SPAM_SAME_CHANNEL
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
@@ -117,8 +118,8 @@ class AntiSpamToggleView(discord.ui.View):
         self.clear_items()
         config = GuildSettings.get_module_config(self.guild_id, "anti_spam")
         master_enabled = config.get("enabled", True)
-        multi_channel_enabled = config.get("enable_multi_channel", True)
-        same_channel_enabled = config.get("enable_same_channel", True)
+        multi_channel_enabled = ANTI_SPAM_MULTI_CHANNEL.resolve(config)
+        same_channel_enabled = ANTI_SPAM_SAME_CHANNEL.resolve(config)
 
         self.add_item(self._create_toggle_button("master", master_enabled))
         self.add_item(self._create_toggle_button("multi", multi_channel_enabled))
@@ -216,7 +217,9 @@ class AntiSpamToggleView(discord.ui.View):
 
         async def callback(interaction: discord.Interaction) -> None:
             new_state = not current_state
-            db_key_map = {"master": "enabled", "multi": "enable_multi_channel", "single": "enable_same_channel"}
+            db_key_map = {
+                "master": "enabled", "multi": ANTI_SPAM_MULTI_CHANNEL.key, "single": ANTI_SPAM_SAME_CHANNEL.key,
+            }
             await GuildSettings.set_module_config(self.guild_id, "anti_spam", db_key_map[config_key], new_state)
             self.update_buttons()
             await interaction.response.edit_message(embed=self.get_embed(interaction.guild), view=self)

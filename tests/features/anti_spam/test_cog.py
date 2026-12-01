@@ -37,8 +37,6 @@ async def test_unset_subswitches_display_the_enforced_global_default(
         "enable_multi_channel": enabled,
         "enable_same_channel": enabled,
     })
-    monkeypatch.setattr(anti_spam_cog, "DEFAULT_MULTI_ENABLED", enabled)
-    monkeypatch.setattr(anti_spam_cog, "DEFAULT_SAME_ENABLED", enabled)
     cog = object.__new__(AntiSpam)
     cog.message_history = {}
     message = _make_repeat_message(34567, 300, 200)

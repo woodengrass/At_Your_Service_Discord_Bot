@@ -66,7 +66,7 @@ class LinkChecker(commands.Cog):
             "buff.ly", "adf.ly", "ow.ly", "j.mp", "su.pr", "bc.vc", "zz.gd"
         }
 
-        self.cache: dict[str, tuple[bool, float]] = {}
+        self.cache: dict[str, tuple[bool, float, tuple[str, ...]]] = {}
         self.cache_ttl = 3600  # 快取存活 1 小時
         self.session: aiohttp.ClientSession | None = None
         self.max_image_bytes = IMAGE_MAX_FILE_BYTES
@@ -99,8 +99,8 @@ class LinkChecker(commands.Cog):
         now = time.time()
         expired_keys = [
             cache_key
-            for cache_key, cache_value in self.cache.items()
-            if now - cache_value[1] > self.cache_ttl
+            for cache_key, (_, timestamp, _) in self.cache.items()
+            if now - timestamp > self.cache_ttl
         ]
         for cache_key in expired_keys:
             del self.cache[cache_key]
@@ -249,9 +249,11 @@ class LinkChecker(commands.Cog):
         Returns:
             True 表示安全
         """
+        keywords = await link_checker_data.get_keywords()
         if url in self.cache:
-            is_safe, timestamp = self.cache[url]
-            if time.time() - timestamp < self.cache_ttl:
+            is_safe, timestamp, checked_keywords = self.cache[url]
+            # A verdict belongs to the keyword snapshot that produced it.
+            if checked_keywords is keywords and time.time() - timestamp < self.cache_ttl:
                 return is_safe
 
         final_url = await self.unshorten_url(url)
@@ -259,7 +261,7 @@ class LinkChecker(commands.Cog):
 
         is_safe = True
 
-        for keyword in await link_checker_data.get_keywords():
+        for keyword in keywords:
             if keyword in final_url_lower:
                 is_safe = False
                 break
@@ -267,9 +269,10 @@ class LinkChecker(commands.Cog):
         if is_safe:
             is_safe = await self.check_google_safe_browsing(final_url)
 
-        self.cache[url] = (is_safe, time.time())
+        verdict = (is_safe, time.time(), keywords)
+        self.cache[url] = verdict
         if final_url != url:
-            self.cache[final_url] = (is_safe, time.time())
+            self.cache[final_url] = verdict
 
         return is_safe
 

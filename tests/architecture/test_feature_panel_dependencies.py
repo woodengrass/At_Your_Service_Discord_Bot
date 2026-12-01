@@ -223,3 +223,39 @@ def test_discord_workflows_use_shared_compensations() -> None:
         violations.extend(f"{feature}: missing workflow {name}" for name in sorted(names - found))
     message = "Register undo steps with core.compensations.Compensations and run rollback():"
     assert not violations, "\n".join([message, *violations])
+
+
+def test_warning_views_use_the_wizard_session_to_manage_drafts() -> None:
+    violations = []
+    steps = {"WarningContentModal", "WarningTargetView", "WarningScheduleView", "WarningTimeModal"}
+    for path in (FEATURES / "warnings").rglob("*.py"):
+        if path.name == "wizard_state.py":
+            continue
+        tree = _parse(path)
+        bypasses = [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and node.attr in {"get", "create", "discard"}
+            and ast.unparse(node.value).endswith("draft_store")
+        ]
+        for cls in ast.walk(tree):
+            if not isinstance(cls, ast.ClassDef) or cls.name not in steps | {"WarningWizardView"}:
+                continue
+            for node in ast.walk(cls):
+                if not isinstance(node, ast.Call):
+                    continue
+                called = ast.unparse(node.func)
+                if called in {"self.stop", "_get_wip_warning", "get_wip_warning"}:
+                    bypasses.append(node.lineno)
+                if called in steps and not any(
+                    keyword.arg == "session" and ast.unparse(keyword.value) == "self.session.handoff(self)"
+                    for keyword in node.keywords
+                ):
+                    bypasses.append(node.lineno)
+        for line in bypasses:
+            violations.append(
+                f"{path.relative_to(PROJECT_ROOT)}:{line}: "
+                "Use WarningWizardSession for draft authorization, handoff, cancel and finish."
+            )
+    assert not violations, "\n".join(violations)

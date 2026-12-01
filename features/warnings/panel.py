@@ -6,50 +6,18 @@ import discord
 from core.i18n import i18n
 from core.ui_constants import MAX_SELECT_OPTIONS, PANEL_TIMEOUT_SECONDS, WARNING_PAGE_SIZE
 from features.warnings.service import WarningStore
-from features.warnings.wizard_state import WarningDraftStore, WarningPageState, WarningSessionKey
-
-
-def _create_warning_session_key(guild_id: int, user_id: int) -> WarningSessionKey:
-    """
-    建立不會與同一使用者其他設定流程共用狀態的 session key。
-
-    Args:
-        guild_id: 伺服器 ID
-        user_id: 操作使用者 ID
-
-    Returns:
-        包含伺服器、使用者及隨機 nonce 的 session key
-    """
-    return guild_id, user_id, uuid.uuid4().hex
-
-
-async def _get_wip_warning(
-    interaction: discord.Interaction,
-    session_key: WarningSessionKey,
-    draft_store: WarningDraftStore,
-) -> dict | None:
-    """
-    驗證互動身分並取得指定設定流程的暫存資料。
-
-    Args:
-        interaction: Discord 互動
-        session_key: 設定流程的完整 session key
-
-    Returns:
-        驗證成功時回傳暫存資料，否則回傳 None 並回覆錯誤訊息
-    """
-    guild_id, user_id, _ = session_key
-    if interaction.guild_id != guild_id or interaction.user.id != user_id:
-        error_message = i18n.get_text("messages.error_wip_not_found", guild_id)
-        await interaction.response.send_message(error_message, ephemeral=True)
-        return None
-
-    wip_data = draft_store.get(session_key)
-    if wip_data is None:
-        error_message = i18n.get_text("messages.error_wip_not_found", guild_id)
-        await interaction.response.send_message(error_message, ephemeral=True)
-        return None
-    return wip_data
+from features.warnings.wizard_state import (
+    WarningDraftStore,
+    WarningPageState,
+    WarningSessionKey,
+    WarningWizardSession,
+)
+from features.warnings.wizard_state import (
+    create_warning_session_key as _create_warning_session_key,
+)
+from features.warnings.wizard_state import (
+    get_wip_warning as _get_wip_warning,  # noqa: F401
+)
 
 
 def _parse_schedule_time(value: str) -> str | None:
@@ -129,6 +97,8 @@ class WarningTimeModal(discord.ui.Modal):
         session_key: WarningSessionKey,
         parent_view: "WarningSettingView",
         draft_store: WarningDraftStore,
+        *,
+        session: WarningWizardSession | None = None,
     ) -> None:
         super().__init__(title=i18n.get_text("ui.modal_time_title", guild_id)[:45])
         self.guild_id = guild_id
@@ -137,9 +107,11 @@ class WarningTimeModal(discord.ui.Modal):
         self.session_key = session_key
         self.parent_view = parent_view  # 最原始的 WarningSettingView
         self.draft_store = draft_store
+        self.session = session or WarningWizardSession(draft_store, session_key)
+        self.session.attach(self)
 
         # 預設值讀取 (如果是編輯模式)
-        wip_data = draft_store.get(session_key) or {}
+        wip_data = self.session.defaults()
         schedule_config = wip_data.get("schedule", {})
 
         self.time_input = discord.ui.TextInput(
@@ -162,7 +134,7 @@ class WarningTimeModal(discord.ui.Modal):
             self.add_item(self.days_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        wip_data = await _get_wip_warning(interaction, self.session_key, self.draft_store)
+        wip_data = await self.session.draft_for(interaction, self)
         if wip_data is None:
             return
 
@@ -204,7 +176,7 @@ class WarningTimeModal(discord.ui.Modal):
         )
 
         # 清除暫存
-        self.draft_store.discard(self.session_key)
+        self.session.finish(self)
 
         # 刷新主面板
         updated_view = WarningSettingView(self.guild_id, self.draft_store, self.parent_view.page)
@@ -212,7 +184,37 @@ class WarningTimeModal(discord.ui.Modal):
         await interaction.followup.send(i18n.get_text("messages.warning_success_saved", self.guild_id), ephemeral=True)
 
 
-class WarningScheduleView(discord.ui.View):
+class WarningWizardView(discord.ui.View):
+    def __init__(
+        self,
+        guild_id: int,
+        user_id: int,
+        session_key: WarningSessionKey,
+        parent_view: "WarningSettingView",
+        draft_store: WarningDraftStore,
+        *,
+        session: WarningWizardSession | None,
+    ) -> None:
+        super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
+        self.guild_id = guild_id
+        self.user_id = user_id
+        self.session_key = session_key
+        self.parent_view = parent_view
+        self.draft_store = draft_store
+        self.session = session or WarningWizardSession(draft_store, session_key)
+        self.session.attach(self)
+
+    async def cancel_callback(self, interaction: discord.Interaction) -> None:
+        if await self.session.cancel(interaction, self):
+            await interaction.response.edit_message(
+                content=None, embed=self.parent_view.get_embed(), view=self.parent_view
+            )
+
+    async def on_timeout(self) -> None:
+        self.session.finish(self)
+
+
+class WarningScheduleView(WarningWizardView):
     """
     排程頻率選擇視圖（每天/每週/每月）。
     """
@@ -224,13 +226,10 @@ class WarningScheduleView(discord.ui.View):
         session_key: WarningSessionKey,
         parent_view: "WarningSettingView",
         draft_store: WarningDraftStore,
+        *,
+        session: WarningWizardSession | None = None,
     ) -> None:
-        super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
-        self.guild_id = guild_id
-        self.user_id = user_id
-        self.session_key = session_key
-        self.parent_view = parent_view
-        self.draft_store = draft_store
+        super().__init__(guild_id, user_id, session_key, parent_view, draft_store, session=session)
 
         options = [
             discord.SelectOption(label=i18n.get_text("ui.freq_daily", guild_id), value="daily"),
@@ -252,10 +251,9 @@ class WarningScheduleView(discord.ui.View):
         self.add_item(cancel_button)
 
     async def frequency_callback(self, interaction: discord.Interaction) -> None:
-        if await _get_wip_warning(interaction, self.session_key, self.draft_store) is None:
+        if await self.session.draft_for(interaction, self) is None:
             return
         frequency_type = interaction.data["values"][0]
-        self.stop()
         await interaction.response.send_modal(
             WarningTimeModal(
                 self.guild_id,
@@ -264,39 +262,26 @@ class WarningScheduleView(discord.ui.View):
                 self.session_key,
                 self.parent_view,
                 self.draft_store,
+                session=self.session.handoff(self),
             )
         )
 
     async def back_callback(self, interaction: discord.Interaction) -> None:
-        if await _get_wip_warning(interaction, self.session_key, self.draft_store) is None:
+        if await self.session.draft_for(interaction, self) is None:
             return
-        self.stop()
         await interaction.response.edit_message(
             content=i18n.get_text("ui.warning_target", self.guild_id),
             embed=None,
             view=WarningTargetView(
-                self.guild_id, self.user_id, self.session_key, self.parent_view, self.draft_store
+                self.guild_id, self.user_id, self.session_key, self.parent_view, self.draft_store,
+                session=self.session.handoff(self),
             ),
         )
-
-    async def cancel_callback(self, interaction: discord.Interaction) -> None:
-        if await _get_wip_warning(interaction, self.session_key, self.draft_store) is None:
-            return
-        self.draft_store.discard(self.session_key)
-        self.stop()
-        await interaction.response.edit_message(
-            content=None, embed=self.parent_view.get_embed(), view=self.parent_view
-        )
-
-    async def on_timeout(self) -> None:
-        """在目前排程步驟逾時時丟棄未完成草稿。"""
-        self.draft_store.discard(self.session_key)
-
 
 # ==============================================================================
 #  精靈步驟 2：目標設定 (Targets)
 # ==============================================================================
-class WarningTargetView(discord.ui.View):
+class WarningTargetView(WarningWizardView):
     """
     設定提醒發送頻道與標註身分組的視圖。
     """
@@ -308,13 +293,10 @@ class WarningTargetView(discord.ui.View):
         session_key: WarningSessionKey,
         parent_view: "WarningSettingView",
         draft_store: WarningDraftStore,
+        *,
+        session: WarningWizardSession | None = None,
     ) -> None:
-        super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
-        self.guild_id = guild_id
-        self.user_id = user_id
-        self.session_key = session_key
-        self.parent_view = parent_view
-        self.draft_store = draft_store
+        super().__init__(guild_id, user_id, session_key, parent_view, draft_store, session=session)
 
         # 頻道選擇
         channel_select = discord.ui.ChannelSelect(
@@ -349,14 +331,14 @@ class WarningTargetView(discord.ui.View):
         self.add_item(cancel_button)
 
     async def channel_callback(self, interaction: discord.Interaction) -> None:
-        wip_data = await _get_wip_warning(interaction, self.session_key, self.draft_store)
+        wip_data = await self.session.draft_for(interaction, self)
         if wip_data is None:
             return
         wip_data["channel_id"] = interaction.data["values"][0]
         await interaction.response.defer()
 
     async def role_callback(self, interaction: discord.Interaction) -> None:
-        wip_data = await _get_wip_warning(interaction, self.session_key, self.draft_store)
+        wip_data = await self.session.draft_for(interaction, self)
         if wip_data is None:
             return
         if interaction.data["values"]:
@@ -364,7 +346,7 @@ class WarningTargetView(discord.ui.View):
         await interaction.response.defer()
 
     async def next_callback(self, interaction: discord.Interaction) -> None:
-        wip_data = await _get_wip_warning(interaction, self.session_key, self.draft_store)
+        wip_data = await self.session.draft_for(interaction, self)
         if wip_data is None:
             return
         if "channel_id" not in wip_data or not wip_data["channel_id"]:
@@ -372,17 +354,16 @@ class WarningTargetView(discord.ui.View):
             await interaction.response.send_message(error_message, ephemeral=True)
             return
 
-        self.stop()
         view = WarningScheduleView(
-            self.guild_id, self.user_id, self.session_key, self.parent_view, self.draft_store
+            self.guild_id, self.user_id, self.session_key, self.parent_view, self.draft_store,
+            session=self.session.handoff(self),
         )
         schedule_prompt = i18n.get_text("ui.warning_schedule", self.guild_id)
         await interaction.response.edit_message(content=schedule_prompt, view=view)
 
     async def back_callback(self, interaction: discord.Interaction) -> None:
-        if await _get_wip_warning(interaction, self.session_key, self.draft_store) is None:
+        if await self.session.draft_for(interaction, self) is None:
             return
-        self.stop()
         await interaction.response.send_modal(
             WarningContentModal(
                 self.guild_id,
@@ -391,22 +372,9 @@ class WarningTargetView(discord.ui.View):
                 self.parent_view,
                 self.draft_store,
                 preserve_existing=True,
+                session=self.session.handoff(self),
             )
         )
-
-    async def cancel_callback(self, interaction: discord.Interaction) -> None:
-        if await _get_wip_warning(interaction, self.session_key, self.draft_store) is None:
-            return
-        self.draft_store.discard(self.session_key)
-        self.stop()
-        await interaction.response.edit_message(
-            content=None, embed=self.parent_view.get_embed(), view=self.parent_view
-        )
-
-    async def on_timeout(self) -> None:
-        """在目前目標設定步驟逾時時丟棄未完成草稿。"""
-        self.draft_store.discard(self.session_key)
-
 
 # ==============================================================================
 #  精靈步驟 1：內容設定表單 (Content Modal)
@@ -425,6 +393,8 @@ class WarningContentModal(discord.ui.Modal):
         draft_store: WarningDraftStore,
         edit_id: str | None = None,
         preserve_existing: bool = False,
+        *,
+        session: WarningWizardSession | None = None,
     ) -> None:
         super().__init__(title=i18n.get_text("ui.modal_warning_content_title", guild_id)[:45])
         self.guild_id = guild_id
@@ -432,17 +402,14 @@ class WarningContentModal(discord.ui.Modal):
         self.session_key = session_key
         self.parent_view = parent_view
         self.draft_store = draft_store
+        self.session = session or WarningWizardSession(draft_store, session_key)
+        self.session.attach(self)
 
         # 初始化暫存
         if not preserve_existing:
-            initial_data: dict | None = None
-            if edit_id:
-                initial_data = WarningStore.data.get(edit_id, {})
-            wip_data = self.draft_store.create(session_key, initial_data)
-            if edit_id:
-                wip_data["id"] = edit_id
+            self.session.start(edit_id)
 
-        wip_content = (self.draft_store.get(session_key) or {}).get("content", {})
+        wip_content = self.session.defaults().get("content", {})
 
         self.title_input = discord.ui.TextInput(
             label=i18n.get_text("ui.input_warning_title", guild_id)[:45],
@@ -475,7 +442,7 @@ class WarningContentModal(discord.ui.Modal):
         self.add_item(self.image_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        wip_data = await _get_wip_warning(interaction, self.session_key, self.draft_store)
+        wip_data = await self.session.draft_for(interaction, self)
         if wip_data is None:
             return
         wip_data["content"] = {
@@ -487,9 +454,9 @@ class WarningContentModal(discord.ui.Modal):
         }
 
         view = WarningTargetView(
-            self.guild_id, self.user_id, self.session_key, self.parent_view, self.draft_store
+            self.guild_id, self.user_id, self.session_key, self.parent_view, self.draft_store,
+            session=self.session.handoff(self),
         )
-        self.stop()
         target_prompt = i18n.get_text("ui.warning_target", self.guild_id)
         await interaction.response.edit_message(content=target_prompt, embed=None, view=view)
 

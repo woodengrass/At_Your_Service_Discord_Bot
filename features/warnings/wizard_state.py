@@ -1,9 +1,18 @@
 import time
+import uuid
 from collections.abc import Callable
 
+import discord
+
+from core.i18n import i18n
 from core.ui_constants import PANEL_TIMEOUT_SECONDS
+from features.warnings.service import WarningStore
 
 WarningSessionKey = tuple[int, int, str]
+
+
+def create_warning_session_key(guild_id: int, user_id: int) -> WarningSessionKey:
+    return guild_id, user_id, uuid.uuid4().hex
 
 
 class WarningDraftStore:
@@ -66,6 +75,61 @@ class WarningDraftStore:
     def clear(self) -> None:
         """清除目前所有提醒設定草稿。"""
         self._drafts.clear()
+
+
+class WarningWizardSession:
+    """Own the draft and the one wizard step currently allowed to use it."""
+
+    def __init__(self, draft_store: WarningDraftStore, key: WarningSessionKey) -> None:
+        self.key = key
+        self._store = draft_store
+        self._active_step: discord.ui.View | None = None
+
+    def start(self, edit_id: str | None) -> None:
+        initial_data = WarningStore.data.get(edit_id) if edit_id else None
+        draft = self._store.create(self.key, initial_data)
+        if edit_id:
+            draft["id"] = edit_id
+
+    def attach(self, step: discord.ui.View) -> None:
+        self._active_step = step
+
+    def defaults(self) -> dict:
+        return self._store.get(self.key) or {}
+
+    async def draft_for(self, interaction: discord.Interaction, step: discord.ui.View | None = None) -> dict | None:
+        guild_id, user_id, _ = self.key
+        if self._active_step is step and interaction.guild_id == guild_id and interaction.user.id == user_id:
+            draft = self._store.get(self.key)
+            if draft is not None:
+                return draft
+        error_message = i18n.get_text("messages.error_wip_not_found", guild_id)
+        await interaction.response.send_message(error_message, ephemeral=True)
+        return None
+
+    def handoff(self, step: discord.ui.View) -> "WarningWizardSession":
+        self._active_step = None
+        step.stop()
+        return self
+
+    async def cancel(self, interaction: discord.Interaction, step: discord.ui.View) -> bool:
+        if await self.draft_for(interaction, step) is None:
+            return False
+        self.finish(step)
+        step.stop()
+        return True
+
+    def finish(self, step: discord.ui.View) -> None:
+        """Release the draft when the current step saves, cancels, or times out."""
+        if self._active_step is step:
+            self._active_step = None
+            self._store.discard(self.key)
+
+
+async def get_wip_warning(
+    interaction: discord.Interaction, session_key: WarningSessionKey, draft_store: WarningDraftStore
+) -> dict | None:
+    return await WarningWizardSession(draft_store, session_key).draft_for(interaction)
 
 
 class WarningPageState:

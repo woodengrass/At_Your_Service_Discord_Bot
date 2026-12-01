@@ -1,10 +1,13 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import discord
 import pytest
 
+from core.config import CONFIG
 from features.anti_spam import cog as anti_spam_cog
 from features.anti_spam.cog import AntiSpam
+from features.anti_spam.panel import AntiSpamToggleView
 
 
 def _make_message(channel_id: int) -> SimpleNamespace:
@@ -23,6 +26,37 @@ def _make_message(channel_id: int) -> SimpleNamespace:
         guild=SimpleNamespace(id=100),
         channel=SimpleNamespace(id=channel_id),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_unset_subswitches_display_the_enforced_global_default(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool,
+) -> None:
+    monkeypatch.setitem(CONFIG, "anti_spam", {
+        "enable_multi_channel": enabled,
+        "enable_same_channel": enabled,
+    })
+    monkeypatch.setattr(anti_spam_cog, "DEFAULT_MULTI_ENABLED", enabled)
+    monkeypatch.setattr(anti_spam_cog, "DEFAULT_SAME_ENABLED", enabled)
+    cog = object.__new__(AntiSpam)
+    cog.message_history = {}
+    message = _make_repeat_message(34567, 300, 200)
+
+    await cog.on_message(message)
+    listener_enabled = bool(cog.message_history)
+    assert listener_enabled is enabled
+
+    view = AntiSpamToggleView(message.guild.id, on_back=AsyncMock())
+    displayed = {
+        button.custom_id: (button.label, button.style)
+        for button in view.children if button.custom_id in {"multi", "single"}
+    }
+    expected_style = discord.ButtonStyle.success if listener_enabled else discord.ButtonStyle.danger
+    assert {name: style for name, (_, style) in displayed.items()} == {
+        "multi": expected_style,
+        "single": expected_style,
+    }, displayed
 
 
 @pytest.mark.asyncio

@@ -11,7 +11,7 @@ from core.guild_settings import GuildSettings
 from core.i18n import i18n
 from core.logging import configure_logging
 from features.custom_panels.service import CustomPanelStore
-from features.tickets.repository import TicketStore
+from features.tickets.service import TicketStore
 from features.warnings.service import WarningStore
 
 EXTENSIONS = [

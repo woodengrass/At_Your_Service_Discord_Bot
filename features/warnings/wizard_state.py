@@ -1,6 +1,7 @@
 import time
 import uuid
 from collections.abc import Callable
+from typing import Protocol
 
 import discord
 
@@ -77,13 +78,17 @@ class WarningDraftStore:
         self._drafts.clear()
 
 
+class _WarningWizardStep(Protocol):
+    def stop(self) -> None: ...
+
+
 class WarningWizardSession:
     """Own the draft and the one wizard step currently allowed to use it."""
 
     def __init__(self, draft_store: WarningDraftStore, key: WarningSessionKey) -> None:
         self.key = key
         self._store = draft_store
-        self._active_step: discord.ui.View | None = None
+        self._active_step: _WarningWizardStep | None = None
 
     def start(self, edit_id: str | None) -> None:
         initial_data = WarningStore.data.get(edit_id) if edit_id else None
@@ -91,13 +96,13 @@ class WarningWizardSession:
         if edit_id:
             draft["id"] = edit_id
 
-    def attach(self, step: discord.ui.View) -> None:
+    def attach(self, step: _WarningWizardStep) -> None:
         self._active_step = step
 
     def defaults(self) -> dict:
         return self._store.get(self.key) or {}
 
-    async def draft_for(self, interaction: discord.Interaction, step: discord.ui.View | None = None) -> dict | None:
+    async def draft_for(self, interaction: discord.Interaction, step: _WarningWizardStep | None = None) -> dict | None:
         guild_id, user_id, _ = self.key
         if self._active_step is step and interaction.guild_id == guild_id and interaction.user.id == user_id:
             draft = self._store.get(self.key)
@@ -107,19 +112,19 @@ class WarningWizardSession:
         await interaction.response.send_message(error_message, ephemeral=True)
         return None
 
-    def handoff(self, step: discord.ui.View) -> "WarningWizardSession":
+    def handoff(self, step: _WarningWizardStep) -> "WarningWizardSession":
         self._active_step = None
         step.stop()
         return self
 
-    async def cancel(self, interaction: discord.Interaction, step: discord.ui.View) -> bool:
+    async def cancel(self, interaction: discord.Interaction, step: _WarningWizardStep) -> bool:
         if await self.draft_for(interaction, step) is None:
             return False
         self.finish(step)
         step.stop()
         return True
 
-    def finish(self, step: discord.ui.View) -> None:
+    def finish(self, step: _WarningWizardStep) -> None:
         """Release the draft when the current step saves, cancels, or times out."""
         if self._active_step is step:
             self._active_step = None

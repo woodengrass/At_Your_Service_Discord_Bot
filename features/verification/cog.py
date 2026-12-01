@@ -1,6 +1,6 @@
-﻿import asyncio
 import datetime
 import logging
+from functools import partial
 
 import discord
 from discord.ext import commands
@@ -17,47 +17,30 @@ from core.guild_setting_definitions import (
 )
 from core.guild_settings import GuildSettings
 from core.i18n import i18n
+from features.verification.interactions import handle_interaction
+from features.verification.member_join import prepare_joining_member
+from features.verification.recovery import (
+    _recover_incomplete_review_creations,
+    cleanup_guild_entries,
+    cleanup_stale_review_channels,
+)
 from features.verification.repository import (
     claim_review_creation,
     complete_review_creation,
     create_pending,
     delete_entry,
-    delete_guild_entries,
     get_entry,
-    get_review_creations,
-    get_stale_review_channels,
     reset_flagged_entry_by_channel,
     reset_review_creation,
-    set_pending,
     set_review_channel,
     set_status,
 )
 from features.verification.service import calculate_risk_score
-from features.verification.views import HUMAN_CHECK_CUSTOM_ID, VerificationButtonView
+from features.verification.views import VerificationButtonView, VerificationReviewView
 
 logger = logging.getLogger(__name__)
 
 REVIEW_CATEGORY_NAME = "驗證審核"
-REVIEW_CHANNEL_CLOSE_DELAY_SECONDS = 10
-
-
-class VerificationReviewView(discord.ui.View):
-    """
-    管理員審核用的通過/拒絕按鈕，custom_id 直接編碼使用者 ID，重啟後仍可透過 on_interaction 解析處理。
-    """
-
-    def __init__(self, guild_id: int, user_id: int) -> None:
-        super().__init__(timeout=None)
-        self.add_item(discord.ui.Button(
-            style=discord.ButtonStyle.success,
-            label=i18n.get_text("ui.approve", guild_id),
-            custom_id=f"verify:approve:{user_id}"
-        ))
-        self.add_item(discord.ui.Button(
-            style=discord.ButtonStyle.danger,
-            label=i18n.get_text("ui.deny", guild_id),
-            custom_id=f"verify:deny:{user_id}"
-        ))
 
 
 class Verification(commands.Cog):
@@ -75,35 +58,8 @@ class Verification(commands.Cog):
         避免清理邏輯集中寫在 core 裡。
         """
         from core import lifecycle
-        lifecycle.register_cleanup_handler(self._cleanup_stale_review_channels)
-        lifecycle.register_guild_remove_handler(self._cleanup_guild_entries)
-
-    async def _cleanup_stale_review_channels(self) -> None:
-        """
-        定期檢查並重置指向已失效審核頻道的驗證紀錄。
-        保險機制：正常情況下頻道刪除時 on_guild_channel_delete 就會即時同步，
-        這裡是防止漏接事件（例如機器人當下離線）時的後備清理。
-        """
-        stale_review_count = 0
-        for guild_id, review_channel_id in await get_stale_review_channels():
-            if self.bot.get_channel(review_channel_id):
-                continue
-            if await reset_flagged_entry_by_channel(guild_id, review_channel_id):
-                stale_review_count += 1
-
-        if stale_review_count:
-            print(f"[背景任務] 已重置 {stale_review_count} 筆指向失效審核頻道的驗證紀錄。")
-
-    async def _cleanup_guild_entries(self, guild_id: int) -> None:
-        """
-        機器人被移出伺服器時，清除該伺服器所有的驗證紀錄。
-
-        Args:
-            guild_id: 被移出的伺服器 ID
-        """
-        deleted_verifications = await delete_guild_entries(guild_id)
-        if deleted_verifications:
-            print(f"[資訊] 已移出伺服器 {guild_id}，清除 {deleted_verifications} 筆驗證紀錄。")
+        lifecycle.register_cleanup_handler(partial(cleanup_stale_review_channels, self.bot))
+        lifecycle.register_guild_remove_handler(cleanup_guild_entries)
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -113,40 +69,12 @@ class Verification(commands.Cog):
         if self._ready_initialized:
             return
         self.bot.add_view(VerificationButtonView())
-        await self._recover_incomplete_review_creations()
+        await _recover_incomplete_review_creations(self.bot)
         self._ready_initialized = True
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
-        """
-        新成員加入時，若已啟用驗證系統則指派待驗證身分組並計算風險分數。
-
-        Args:
-            member: 加入的成員物件
-        """
-        guild_id = member.guild.id
-        if not GuildSettings.get(guild_id, VERIFICATION_ENABLED):
-            return
-
-        restricted_role_id = GuildSettings.get(guild_id, VERIFICATION_RESTRICTED_ROLE_ID)
-        if not restricted_role_id:
-            return
-
-        restricted_role = member.guild.get_role(restricted_role_id)
-        if not restricted_role:
-            logger.warning("驗證系統設定的待驗證身分組已不存在：伺服器 ID=%s", member.guild.id)
-            return
-
-        try:
-            pending_reason = i18n.get_text("messages.verification_reason_pending", member.guild.id)
-            await member.add_roles(restricted_role, reason=pending_reason)
-        except Exception as error:
-            logger.error(f"指派待驗證身分組失敗：{error}", exc_info=True)
-            return
-
-        new_account_days = GuildSettings.get(guild_id, VERIFICATION_NEW_ACCOUNT_DAYS)
-        risk_score = calculate_risk_score(member, new_account_days)
-        await set_pending(member.guild.id, member.id, risk_score)
+        await prepare_joining_member(member)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
@@ -179,37 +107,7 @@ class Verification(commands.Cog):
 
     @commands.Cog.listener()
     async def on_interaction(self, interaction: discord.Interaction) -> None:
-        """
-        監聽「我是人類」按鈕與管理員審核按鈕的互動。
-
-        Args:
-            interaction: 互動物件
-        """
-        if interaction.type != discord.InteractionType.component:
-            return
-        custom_id = interaction.data.get("custom_id", "")
-        if not custom_id.startswith("verify:"):
-            return
-
-        if custom_id == HUMAN_CHECK_CUSTOM_ID:
-            await self._handle_human_check(interaction)
-            return
-
-        parts = custom_id.split(":")
-        if len(parts) != 3:
-            return
-        action, user_id_str = parts[1], parts[2]
-
-        # 競爭條件檢查：按鈕已停用代表已經有其他管理員處理過了
-        if interaction.message and interaction.message.components:
-            first_component = interaction.message.components[0].children[0]
-            if first_component.disabled:
-                await interaction.response.send_message(
-                    i18n.get_text("messages.verify_already_processed", interaction.guild.id), ephemeral=True
-                )
-                return
-
-        await self._handle_review_action(interaction, action, int(user_id_str))
+        await handle_interaction(interaction, self._handle_human_check, self._approve_member)
 
     async def _handle_human_check(self, interaction: discord.Interaction) -> None:
         """
@@ -331,77 +229,6 @@ class Verification(commands.Cog):
                 await interaction.response.send_message(
                     i18n.get_text("messages.error_unknown", guild_id), ephemeral=True
                 )
-
-    def _can_review(self, member: discord.Member) -> bool:
-        """
-        判斷成員是否有權限執行審核動作：擁有伺服器管理員權限，或身上有設定好的審核人員身分組。
-
-        Args:
-            member: 觸發審核動作的成員物件
-
-        Returns:
-            True 代表該成員可以執行審核動作
-        """
-        if member.guild_permissions.administrator:
-            return True
-        review_role_id = GuildSettings.get(member.guild.id, VERIFICATION_REVIEW_ROLE_ID)
-        if not review_role_id:
-            return False
-        review_role = member.guild.get_role(review_role_id)
-        return review_role is not None and review_role in member.roles
-
-    async def _handle_review_action(self, interaction: discord.Interaction, action: str, user_id: int) -> None:
-        """
-        處理管理員審核的通過/拒絕動作，並在完成後關閉私人審核頻道。
-
-        Args:
-            interaction: 觸發審核的互動物件
-            action: "approve" 或 "deny"
-            user_id: 被審核的使用者 ID
-        """
-        if not self._can_review(interaction.user):
-            admin_only_message = i18n.get_text("messages.verify_review_admin_only", interaction.guild.id)
-            await interaction.response.send_message(admin_only_message, ephemeral=True)
-            return
-
-        await interaction.response.defer()
-        guild = interaction.guild
-
-        member = guild.get_member(user_id)
-
-        if action == "approve" and member:
-            approved = await self._approve_member(
-                guild, member, action_type="verification_manual_approved"
-            )
-            if not approved:
-                await interaction.followup.send(
-                    i18n.get_text("messages.verify_role_error", guild.id), ephemeral=True
-                )
-                return
-            status_text = i18n.get_text("messages.verify_approved", guild.id, admin=interaction.user.mention)
-        elif action == "deny":
-            await set_status(guild.id, user_id, "rejected")
-            await add_log_entry(guild.id, user_id, "verification_manual_denied", f"審核人：{interaction.user}")
-            status_text = i18n.get_text("messages.verify_denied", guild.id, admin=interaction.user.mention)
-        else:
-            status_text = i18n.get_text("messages.verify_member_not_found", guild.id)
-
-        embed = interaction.message.embeds[0]
-        embed.add_field(name=i18n.get_text("labels.status", guild.id), value=status_text, inline=False)
-
-        disabled_view = VerificationReviewView(guild.id, user_id)
-        for item in disabled_view.children:
-            item.disabled = True
-
-        await interaction.message.edit(embed=embed, view=disabled_view)
-
-        closing_message = i18n.get_text("messages.verification_review_closing", guild.id)
-        await interaction.followup.send(closing_message)
-        await asyncio.sleep(REVIEW_CHANNEL_CLOSE_DELAY_SECONDS)
-        try:
-            await interaction.channel.delete()
-        except Exception as error:
-            logger.error(f"關閉驗證審核頻道失敗：{error}", exc_info=True)
 
     async def _approve_member(
         self, guild: discord.Guild, member: discord.Member, action_type: str
@@ -549,18 +376,6 @@ class Verification(commands.Cog):
             return None
 
         return review_channel
-
-    async def _recover_incomplete_review_creations(self) -> None:
-        """
-        Bot 啟動時清理前次程序中斷所留下的建立中審核頻道，並回復驗證紀錄。
-        """
-        for guild_id, user_id, channel_id in await get_review_creations():
-            undo = Compensations(logger)
-            undo.defer("回復中斷的驗證審核狀態失敗", reset_review_creation, guild_id, user_id)
-            review_channel = self.bot.get_channel(channel_id) if channel_id else None
-            if isinstance(review_channel, discord.TextChannel):
-                undo.defer("清理中斷的驗證審核頻道失敗", review_channel.delete)
-            await undo.rollback()
 
 
 async def setup(bot: commands.Bot) -> None:

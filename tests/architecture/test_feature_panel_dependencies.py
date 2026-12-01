@@ -30,12 +30,13 @@ def _imports(tree: ast.Module, path: Path) -> Iterator[tuple[str, int]]:
 def _panel_paths() -> Iterator[Path]:
     yield from FEATURES.rglob("panel.py")
     yield from FEATURES.rglob("views.py")
+    yield from FEATURES.rglob("*_views.py")
     yield from (PROJECT_ROOT / "hubs").rglob("panel.py")
 
 
 def test_panels_and_console_use_feature_apis() -> None:
     violations: set[str] = set()
-    for path in (*_panel_paths(), PROJECT_ROOT / "admin" / "console.py"):
+    for path in (*_panel_paths(), *(PROJECT_ROOT / "admin").glob("*.py")):
         tree = _parse(path)
         relative = path.relative_to(PROJECT_ROOT)
         for imported, line in _imports(tree, path):
@@ -178,7 +179,7 @@ def test_discord_workflows_use_shared_compensations() -> None:
             "_approve_member", "_open_review_channel", "_recover_incomplete_review_creations",
             "lockdown_and_grandfather",
         },
-        "custom_panels": {"PanelPublishSelect.callback"},
+        "custom_panels": {"publish_panel"},
     }
     cleanup_calls = {
         "delete", "add_roles", "remove_roles", "remove_panel", "remove_ticket",
@@ -189,15 +190,10 @@ def test_discord_workflows_use_shared_compensations() -> None:
         found = set()
         for path in (FEATURES / feature).rglob("*.py"):
             tree = _parse(path)
-            candidates = [(node.name, node) for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)]
-            candidates.extend(
-                (f"{cls.name}.{node.name}", node)
-                for cls in ast.walk(tree)
-                if isinstance(cls, ast.ClassDef)
-                for node in cls.body
-                if isinstance(node, ast.AsyncFunctionDef)
-            )
-            for name, function in candidates:
+            for function in ast.walk(tree):
+                if not isinstance(function, ast.AsyncFunctionDef):
+                    continue
+                name = function.name
                 if name not in names:
                     continue
                 found.add(name)

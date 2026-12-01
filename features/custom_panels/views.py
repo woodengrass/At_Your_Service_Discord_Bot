@@ -61,3 +61,40 @@ class CustomPanelView(View):
         self.guild_id = panel_config.get("guild_id")
         for button_uuid, button_data in panel_config.get("buttons", {}).items():
             self.add_item(PanelButton(button_uuid, button_data, self.guild_id))
+
+
+class VerifyControlView(View):
+    """
+    身分組審核用的通過/拒絕按鈕 View，將使用者、身分組與通知頻道資訊編碼於 custom_id 中。
+    """
+
+    def __init__(
+        self,
+        guild_id: int,
+        user_id: int,
+        role_id: int | None,
+        notify_channel_id: int | None = None
+    ) -> None:
+        super().__init__(timeout=None)
+
+        # 安全轉型
+        safe_user_id = int(user_id)
+        safe_role_id = int(role_id) if role_id else 0
+        safe_notify_channel_id = int(notify_channel_id) if notify_channel_id else 0
+
+        self.add_item(Button(
+            style=discord.ButtonStyle.green,
+            label=i18n.get_text("ui.approve", guild_id),
+            custom_id=f"v:ok:{safe_user_id}:{safe_role_id}:{safe_notify_channel_id}"
+        ))
+
+        self.add_item(Button(
+            style=discord.ButtonStyle.red,
+            label=i18n.get_text("ui.deny", guild_id),
+            custom_id=f"v:no:{safe_user_id}:{safe_role_id}:{safe_notify_channel_id}"
+        ))
+
+
+# ==============================================================================
+#  Cog: 系統核心邏輯
+# ==============================================================================

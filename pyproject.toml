@@ -15,7 +15,7 @@ dependencies = [
     "python-dotenv>=1.0,<2",
     "pytz>=2024.1",
     "Pillow>=10,<12",
-    "imagehash>=4.3,<5",
+    "imagehash>=4.3,<6",
     "pyzbar>=0.1.9,<1",
 ]
 
